@@ -1,7 +1,7 @@
 # RESPECT ↔ Tangerine Maestro tests
 
 End-to-end UI tests spanning two apps: the **RESPECT** launcher
-(`world.respect.app`) and the **Tangerine Data Collector** Android app
+(`world.respect.app`) and the **Tangerine** Android app
 (`org.tangerinecentral.tangerine`), the Capacitor shell in this repo.
 
 Every selector is an **accessibility id or accessible name**, so the suite runs
@@ -38,20 +38,16 @@ against **production builds**.
 | `ASSIGNMENT_NAME` | Existing RESPECT assignment whose single task is the Tangerine form (used by `040`/`041`). | `My assignment` |
 | `ASSIGNMENT_STUDENT_COUNT` | Number of students `041` expects to see completed. Defaults to `1`. | `1` |
 
-The app's built-in demo server (`https://tangy.is-local.host`, user `appuser`) can
-be used for a local dev stack.
+The local dev stack server (`https://tangy.is-local.host`, user `appuser`) can
+still be used by typing it in, but it is no longer offered in the login
+suggestions:
 
-Two prefills come with it, and flows have to clear rather than prepend:
+- **Step 1** starts empty when no server is remembered. Tapping the field offers
+  only servers from recent login history.
+- **Step 2** starts with empty username and password fields. Choosing a username
+  from the username dropdown never fills the password.
 
-- **Step 1** shows the demo URL when no server is remembered. Nothing is
-  validated or saved until Connect is tapped, but the header pill follows the
-  *field*, so it reads `DEMO MODE` while the demo URL is in it and disappears
-  when the field is emptied.
-- **Step 2** fills `appuser` / `Password1!` when the server is the demo server and
-  both fields are still empty.
-
-The header shows a centred `DEMO MODE` pill on every screen while the demo server is
-the one being used (on step 1: the one in the field; everywhere else: the connected one).
+The header no longer shows a `DEMO MODE` pill.
 
 Every login field has a clear (X) button on its right edge, shown only while the
 field has text. Tapping the rightmost ~5 % of a field therefore *empties* it (and
@@ -94,14 +90,14 @@ maestro test \
 
 | Flow | Env | What it covers |
 | --- | --- | --- |
-| `001_cold_start_test.yaml` | — | Clean launch lands on the server URL screen; login chrome present; demo URL prefilled and flagged `DEMO MODE` until the field is cleared. |
+| `001_cold_start_test.yaml` | — | Clean launch lands on the server URL screen; login chrome present; nothing prefilled and no `DEMO MODE` pill; demo URL offered in the suggestions. |
 | `002_server_url_validation_test.yaml` | — | Empty, whitespace-only, malformed and unreachable server URLs are rejected on step 1. |
 | `003_server_url_change_test.yaml` | `SERVER_URL` | Entering a URL reaches the credentials screen; "Change" returns to step 1 with the URL retained. |
 | `004_login_validation_test.yaml` | `SERVER_URL`, `USERNAME` | Empty and username-only submissions are rejected. |
 | `005_login_success_test.yaml` | login | Full login reaches "Groups"; the account menu shows the user and its actions. |
 | `006_logout_test.yaml` | login | Logout returns to the credentials screen and keeps the server URL. |
 | `007_clear_login_history_test.yaml` | login | "Clear Login History" keeps the current session (does not log you out). |
-| `008_server_tangerine_version_test.yaml` | internet | A URL whose `/respect-app-manifest` answers 404 (example.com) is rejected with the "correct version of Tangerine" message. |
+| `008_server_tangerine_version_test.yaml` | internet | A URL whose `/opds/app-manifest` answers 404 (example.com) is rejected with the "correct version of Tangerine" message. |
 | `011_tangerine_submit_form.yaml` | login + `GROUP_NAME`, `FORM_NAME`, `ANSWER`, `GROUP_DB`, `COUCH_USER`, `COUCH_PASSWORD` | Open, fill and submit a form; the server gains exactly one response. |
 | `012_tangerine_offline_download_form.yaml` | login + `GROUP_NAME`, `FORM_NAME` | Pin a form; badge `Download` -> `Downloaded`. |
 | `013_tangerine_offline_download_group.yaml` | login + `GROUP_NAME` | Pin a whole group; badge `Download` -> `Downloaded`. |
@@ -110,7 +106,7 @@ maestro test \
 | `016_tangerine_cancel_group_download.yaml` | `GROUP_NAME` | A second tap on a busy badge cancels the group download; nothing is marked cached. |
 | `020_r1_respect_open_apps.yaml` | `RESPECT_ADMIN_ACCOUNT` | RESPECT R1: cold start onto Home, where the app tile (and its 3-dot) lives. |
 | `020_r1_respect_remove_app.yaml` | — | RESPECT R1: tap `Remove` in the tile menu the driver opened, so the add below is exercised instead of skipped. |
-| `021_r1_tangerine_copy_link.yaml` | login | RESPECT R1: copy the manifest link out of the Tangerine menu. |
+| `021_r1_tangerine_copy_link.yaml` | login | RESPECT R1: copy the launchable app link out of the Tangerine menu. |
 | `022_r2_submit_via_app.yaml` | `ANSWER` | RESPECT R2: submit the form RESPECT handed off to the app (starts in the overlay). |
 | `023_r2_respect_open_form.yaml` | — | RESPECT R2: browse to the Tangerine form and tap `Open` (triggers the handoff to the app). |
 | `024_r2_webview_open.yaml` | `ANSWER` | RESPECT R2/R3: with the app uninstalled, open, fill and submit in RESPECT's WebView. |

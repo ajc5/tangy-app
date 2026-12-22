@@ -14,20 +14,13 @@ appId: org.tangerinecentral.tangerine
 - assertVisible: "Enter your server URL"
 - assertNotVisible: "Groups"
 
-# With no remembered server the field is prefilled with the demo URL and offers
-# its clear (X) button. The header pill describes the field, so it reads DEMO
-# MODE while the demo URL is in it (nothing is connected until Connect is pulled).
-- assertVisible: "https://tangy.is-local.host"
-- assertVisible: "Clear server URL"
-- assertVisible: "DEMO MODE"
-
-# Clearing the field takes the pill away instead of leaving it claiming demo
-# mode for an empty field.
-- tapOn:
-    id: "clear-server-url"
+# With no remembered server the field starts empty: the demo server is not
+# prefilled and the header has no DEMO MODE pill.
+- assertNotVisible: "https://tangy.is-local.host"
+- assertNotVisible: "Clear server URL"
 - assertNotVisible: "DEMO MODE"
 
-# Focusing the field still offers the built-in demo server.
+# Focusing the field does not offer a built-in demo server in the dropdown.
 - tapOn:
     id: "server-url"
-- assertVisible: "https://tangy.is-local.host"
+- assertNotVisible: "https://tangy.is-local.host"

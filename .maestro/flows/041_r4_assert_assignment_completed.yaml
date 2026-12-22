@@ -15,7 +15,7 @@
 # negative.
 #
 # Requires: ASSIGNMENT_NAME, ASSIGNMENT_STUDENT_COUNT (default 1)
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - stopApp
 - launchApp

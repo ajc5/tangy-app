@@ -15,10 +15,10 @@ appId: org.tangerinecentral.tangerine
 ---
 - runFlow: "../subflows/ensure_logged_in.yaml"
 
-# Header burger -> "Copy RESPECT Link".
+# Header burger -> "Copy Launchable App Link".
 - tapOn: "Menu"
-- assertVisible: "Copy RESPECT Link"
-- tapOn: "Copy RESPECT Link"
+- assertVisible: "Copy Launchable App Link"
+- tapOn: "Copy Launchable App Link"
 
 # The menu closes itself ~1.2s after the copy resolves. NOTE: the transient
 # "✓ Copied!" label is deliberately NOT asserted here — Maestro cannot reliably
@@ -26,5 +26,5 @@ appId: org.tangerinecentral.tangerine
 # by pasting into RESPECT (flows 025/026), which is what the wiki procedure
 # actually requires.
 - extendedWaitUntil:
-    notVisible: "Copy RESPECT Link"
+    notVisible: "Copy Launchable App Link"
     timeout: 15000

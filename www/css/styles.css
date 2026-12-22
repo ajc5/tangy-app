@@ -1,5 +1,5 @@
 /* ============================================================
-   Tangerine Data Collector — Polymer/Material Design Theme
+   Tangerine — Polymer/Material Design Theme
    Based on Tangerine-Community/Tangerine design system
    ============================================================ */
 
@@ -502,47 +502,6 @@ li:active {
   opacity: 0.8;
 }
 
-/* ---- Demo-mode badge ----
-   The demo server hands any visitor read/write access to shared sample data, so
-   "am I in demo mode?" must be answerable from every screen without opening a
-   menu. A filled pill centred in the bar does that: shouty enough to notice, and
-   it never competes with the logo or the menu button for space.
-   Dark navy on accent orange measures 4.8:1 — AA for this text size, unlike
-   white-on-orange (3.0:1). */
-.menu-bar .demo-badge {
-  position: absolute;
-  left: 50%;
-  /* Vertically centred in the 56px content row: the bar's padding-box also
-     covers the status-bar inset (edge-to-edge), so 50% of the box would sit
-     ~inset/2 too low. Base value first for WebViews without env(). */
-  top: 28px;
-  top: calc(env(safe-area-inset-top, 0px) + 28px);
-  transform: translate(-50%, -50%);
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 11px;
-  background: var(--tangy-accent-color);
-  color: var(--tangy-primary-color-dark);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  line-height: 1.4;
-  white-space: nowrap;
-  cursor: default;
-  pointer-events: none; /* it is a label, not a control */
-}
-
-/* A centred badge owns the middle of the bar, and on a 360px phone there is no
-   room left for `[back] [logo] | title | pill | menu`: the title's share would
-   collapse to a few characters. Every titled screen repeats its title as the
-   page <h1> (groups, forms), so in demo mode the header drops the duplicate
-   instead of ellipsizing it to "F…". */
-.menu-bar.demo-mode .menu-title {
-  display: none;
-}
-
 /* ---- Login Logo ---- */
 .login-logo {
   display: block;
@@ -774,7 +733,7 @@ li:active {
   color: var(--tangy-primary-color);
 }
 
-.dropdown-item-respect {
+.dropdown-item-launch-link {
   color: var(--tangy-primary-color);
   font-weight: 500;
 }
@@ -789,16 +748,77 @@ li:active {
   color: var(--tangy-primary-color);
 }
 
-/* About reads like the other actions, not like body text: the base
+/* About and Help read like the other actions, not like body text: the base
    .dropdown-item colour made it look disabled next to them. */
-.dropdown-item-about {
+.dropdown-item-about,
+.dropdown-item-help {
   color: var(--tangy-primary-color);
   font-weight: 500;
 }
 
-.dropdown-item-about:hover {
+.dropdown-item-about:hover,
+.dropdown-item-help:hover {
   background: #f5f5f5;
   color: var(--tangy-primary-color);
+}
+
+/* ---- Login help link ---- */
+.login-help-link {
+  display: block;
+  margin: 12px auto 0;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  border-radius: 2px;
+  color: var(--tangy-primary-color);
+  font-family: Roboto, 'Helvetica Neue', sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  width: auto;
+  box-shadow: none;
+}
+
+.login-help-link:hover {
+  background: rgba(60, 91, 141, 0.08);
+  box-shadow: none;
+}
+
+/* Connect button while checking the server: spinner + "Cancel".
+   Tonal look so it reads as a secondary/cancel action, not the primary one. */
+#connect-btn.is-checking {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #edf0f5;
+  color: var(--tangy-primary-color);
+  box-shadow: none;
+}
+
+#connect-btn.is-checking:hover,
+#connect-btn.is-checking:active {
+  background: #dfe5ee;
+  color: var(--tangy-primary-color-dark);
+  box-shadow: none;
+}
+
+.btn-spinner {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(60, 91, 141, 0.25);
+  border-top-color: var(--tangy-primary-color);
+  animation: loading-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 /* ---- About dialog ---- */
@@ -998,28 +1018,6 @@ li:active {
 .suggest-item:hover {
   background: rgba(60, 91, 141, 0.08);
   color: var(--tangy-primary-color);
-}
-
-/* The demo server gets a friendly name with its real URL underneath. Only this
-   row wraps; every other row keeps the single-line ellipsis. The URL is never
-   hidden or scheme-stripped — http vs https has to stay legible — and at 11px
-   it fits without truncation. */
-.suggest-item.has-sub {
-  white-space: normal;
-}
-
-.suggest-item-label {
-  display: block;
-}
-
-.suggest-item-sub {
-  display: block;
-  margin-top: 2px;
-  font-size: 11px;
-  color: #757575;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .suggest-item:active {

@@ -7,10 +7,8 @@ appId: org.tangerinecentral.tangerine
 
 - runFlow: "../subflows/goto_login_step2.yaml"
 
-# Nothing entered -> rejected. The demo server prefills appuser/Password1! into
-# an untouched form, so clear both fields first: the right edge of each field is
-# its clear (X) button, and tapping there only focuses a field that is already
-# empty.
+# Nothing entered -> rejected. The fields start empty; tapping their right edge
+# focuses them (and would clear any remembered text if present).
 - tapOn:
     id: "username"
     point: "95%,50%"
@@ -29,9 +27,8 @@ appId: org.tangerinecentral.tangerine
 - assertNotVisible: "Groups"
 
 # Username only -> still rejected (Enter submits the form from the field, which
-# avoids needing to tap the Login button under the soft keyboard). The demo
-# password is only filled into an untouched form or when appuser is picked from
-# the suggestion list, never while typing, so it is empty here.
+# avoids needing to tap the Login button under the soft keyboard). The password
+# field is never auto-filled, so it is empty here.
 - tapOn:
     id: "username"
 - inputText: ${USERNAME}

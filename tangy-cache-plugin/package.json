@@ -1,7 +1,7 @@
 {
   "name": "tangy-cache-plugin",
   "version": "1.0.0",
-  "description": "Capacitor plugin bridging RESPECT libcache (Distributed Edge HTTP Cache & offline-first sync) to Tangerine Data Collector",
+  "description": "Capacitor plugin bridging RESPECT libcache (Distributed Edge HTTP Cache & offline-first sync) to Tangerine",
   "main": "dist/index.js",
   "module": "dist/index.js",
   "types": "dist/index.d.ts",

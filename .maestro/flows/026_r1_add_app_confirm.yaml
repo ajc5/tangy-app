@@ -11,8 +11,8 @@
 # garbage value cannot produce the parsed "App detail" screen asserted below.
 #
 # Requires: nothing (the driver may pass nothing); the URL shape is:
-#   https://<server>/respect-app-manifest/v2?respectToken=<uuid>
-appId: world.respect.app
+#   https://<server>/opds/app-manifest?opdsToken=<uuid>
+appId: org.openeel.app
 ---
 - assertVisible: "Enter link"
 

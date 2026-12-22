@@ -3,7 +3,7 @@
 # Split from the paste on purpose: Maestro has no clipboard API, so the driver
 # runs `adb shell input keyevent 279` (KEYCODE_PASTE) between this flow and
 # 026_r1_add_app_confirm.yaml. Pasting for real is what proves the handoff from
-# the Tangerine app's "Copy RESPECT Link".
+# the Tangerine app's "Copy Launchable App Link".
 #
 # The "+ App" FAB carries the testTag "floating_action_button" (App.kt), and the
 # link field is reached through its "Link*" label (EnterLinkScreen.kt) - no
@@ -15,7 +15,7 @@
 # start here means no FAB is rendered at all and the tap below fails. This flow
 # must therefore run in the SAME session as 020_r1_respect_open_apps.yaml, which
 # the driver guarantees by running them back-to-back in one R1 attempt.
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - assertVisible: "Apps"
 

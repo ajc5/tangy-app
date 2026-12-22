@@ -58,7 +58,7 @@ dependencies {
     implementation project(':capacitor-android')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation 'com.google.code.gson:gson:2.13.2'
-    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     // xAPI statement delivery is queued in WorkManager so it is retried when the device
@@ -68,14 +68,14 @@ dependencies {
     // RESPECT / Open Educational Experience Launcher: xAPI-over-IPC client used to relay xAPI
     // statements (generated in the lesson WebView by the form player) back to the launcher that
     // opened the lesson.
-    implementation 'org.openeel.app:respect-lib-xapi-ipc-client:1.0.41'
-    implementation 'org.openeel.app:respect-lib-xapi-core:1.0.41'
-    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
+    implementation 'org.openeel.app:lib-xapi-ipc-client:1.0.51'
+    implementation 'org.openeel.app:lib-xapi-core:1.0.51'
+    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0'
 
     // RESPECT HTTP-over-IPC client: lets the lesson WebView read content the
     // RESPECT launcher downloaded into ITS cache (offline) by routing GETs through
     // the launcher's HttpIpcService when a lesson is opened from the launcher.
-    implementation 'org.openeel.app:lib-http-ipc-client:1.0.41'
+    implementation 'org.openeel.app:lib-http-ipc-client:1.0.51'
 
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

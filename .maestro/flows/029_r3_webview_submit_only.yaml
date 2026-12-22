@@ -6,7 +6,7 @@
 #
 # Precondition (done by the driver): RESPECT is on the form detail AND the
 # Tangerine app is uninstalled, so "Open" must fall back to RESPECT's WebView.
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - assertVisible: "Open"
 - tapOn: "Open"

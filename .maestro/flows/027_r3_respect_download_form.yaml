@@ -8,7 +8,7 @@
 # Tangerine badge uses: Download -> Cancel (while running) -> Downloaded.
 #
 # Requires: R1 to have added the Tangerine app to the school.
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - runFlow: "../subflows/respect_goto_base_form.yaml"
 

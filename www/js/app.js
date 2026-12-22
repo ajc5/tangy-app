@@ -141,22 +141,22 @@ async function handleDeepLink(urlString) {
     // actor, activity_id, xapiIpcPackage). The form player reads those params from the URL to
     // configure/relay xAPI, so the URL must not be stripped or rewritten here.
     //
-    // Mark it as launched from RESPECT so that closing / backing out of the lesson
-    // returns the user to RESPECT (instead of leaving them on the Tangerine group list).
+    // Mark it as launched from the launcher so that closing / backing out of the lesson
+    // returns the user to the launcher (instead of leaving them on the Tangerine group list).
     views.openFormInWebView(urlString, {
-      launchedFromRespect: true,
+      launchedFromLauncher: true,
       ipcPackage: ipcPackageParam || undefined
     });
 
     // The RESPECT Basic credentials are enough for the OPDS feeds, but the
-    // shell's own endpoints (and group discovery via a real respectUrl) need
+    // shell's own endpoints (and group discovery via a real opdsUrl) need
     // the JWT minted by /login. Upgrade in the background — never block the
     // lesson from opening on this — so the groups screen underneath the lesson
     // is populated. record:false keeps the "recent servers" history clean.
     if (basicAuthHeader) {
       api.loginFromBasicAuth(basicAuthHeader).then((ok) => {
         if (ok && views && typeof views.renderGroups === 'function') {
-          // A fresh session (JWT + respectUrl) now exists — repopulate the
+          // A fresh session (JWT + opdsUrl) now exists — repopulate the
           // groups list behind the lesson without adding a history entry.
           views.renderGroups({ skipHistory: true }).catch(() => {});
         }

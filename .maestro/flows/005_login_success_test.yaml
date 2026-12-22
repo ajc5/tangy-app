@@ -14,6 +14,6 @@ appId: org.tangerinecentral.tangerine
 # Account menu.
 - tapOn: "Menu"
 - assertVisible: "${USERNAME}"
-- assertVisible: "Copy RESPECT Link"
+- assertVisible: "Copy Launchable App Link"
 - assertVisible: "Clear Login History"
 - assertVisible: "Logout"

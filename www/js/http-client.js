@@ -100,9 +100,10 @@ const httpClient = (() => {
    * that expects 401 or a login attempt with the wrong password.
    *
    * Excluded on purpose:
-   *  - requests that sent no Authorization header (the step-1
-   *    `/respect-app-manifest` probe treats 401 as "this is a Tangerine
-   *    server", and POST `/login` uses 401 for bad credentials);
+   *  - requests that sent no Authorization header (the step-1 manifest probe
+   *    — `/opds/app-manifest` — treats 401 as
+   *    "this is a Tangerine server", and POST `/login` uses 401 for bad
+   *    credentials);
    *  - those two paths again, as a belt-and-braces guard should a caller ever
    *    attach a token to them.
    */
@@ -110,7 +111,7 @@ const httpClient = (() => {
     if (!response || response.status !== 401) return false;
     if (!headers || !headers.Authorization) return false;
     const path = String(url || '').split('?')[0];
-    if (path.endsWith('/respect-app-manifest')) return false;
+    if (path.endsWith('/opds/app-manifest')) return false;
     if (path.endsWith('/login')) return false;
     return true;
   }
@@ -202,12 +203,5 @@ const httpClient = (() => {
     async post(url, body, headers = {}) { return request(url, { method: 'POST', headers, body }); },
     async put(url, body, headers = {}) { return request(url, { method: 'PUT', headers, body }); },
     async delete(url, headers = {}) { return request(url, { method: 'DELETE', headers }); },
-    RESPECT_PROXY: null,
-
-    async isRespectProxyAvailable() {
-      // Keep for compatibility, but TangyCache is the primary caching path
-      window.__respectProxyAvailable = false;
-      return false;
-    },
   };
 })();

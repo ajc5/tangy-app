@@ -87,16 +87,16 @@ export interface TangyCachePlugin {
    * Open a URL in an in-app WebView that uses CachingWebViewClient
    * (OkHttp + CacheInterceptor), ensuring all content is cached for offline use.
    *
-   * When `launchedFromRespect` is true (a lesson opened via a RESPECT deep link),
-   * closing / backing out of the WebView returns the user to the RESPECT launcher
+   * When `launchedFromLauncher` is true (a lesson opened via a launcher deep link),
+   * closing / backing out of the WebView returns the user to the launcher
    * instead of revealing the Tangerine UI underneath.
    */
   openCachedWebView(options: {
     url: string;
     showToolbar?: boolean;
     closeButtonText?: string;
-    /** True when the form is a RESPECT-launched lesson (opened via a deep link). */
-    launchedFromRespect?: boolean;
+    /** True when the form is a launcher-launched lesson (opened via a deep link). */
+    launchedFromLauncher?: boolean;
     /** The launcher's package name (the `xapiIpcPackage` launch param). */
     ipcPackage?: string;
     /**

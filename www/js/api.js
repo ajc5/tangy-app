@@ -4,7 +4,7 @@
 
 /**
  * Extract group ID from an OPDS href like
- * "/opds/groups/group-740bd95c-da28-4399-9fa4-9d6a769ffe29?respectToken=..."
+ * "/opds/groups/group-740bd95c-da28-4399-9fa4-9d6a769ffe29?opdsToken=..."
  */
 function extractGroupId(href) {
   try {
@@ -18,7 +18,7 @@ function extractGroupId(href) {
 
 /**
  * Extract form ID from an OPDS identifier like
- * "/opds/groups/group-.../form-91e54abe-de81-41b4-a630-478605652635?respectToken=..."
+ * "/opds/groups/group-.../form-91e54abe-de81-41b4-a630-478605652635?opdsToken=..."
  */
 function extractFormId(identifier) {
   try {
@@ -37,12 +37,6 @@ function extractFormId(identifier) {
  */
 const RECENT_LOGINS_KEY = 'recentLogins';
 const MAX_RECENT_LOGINS = 10;
-
-// Always-available demo login, shown in the server/user dropdowns even after
-// the recent servers/usernames history is cleared.
-const DEMO_SERVER = 'https://tangy.is-local.host';
-const DEMO_USERNAME = 'appuser';
-const DEMO_PASSWORD = 'Password1!';
 
 function _getRecentLogins() {
   try {
@@ -77,9 +71,9 @@ const api = {
   /**
    * Verify that a server URL points at a Tangerine server this app can use.
    *
-   * Every Tangerine version that supports the RESPECT/RESPOND app integration
-   * serves `/respect-app-manifest` on the same host as `/login`. That route
-   * answers 200 (manifest served) or 401 (credentials required) on a
+   * Every Tangerine version that supports the openeel app integration serves a
+   * launchable-app manifest on the same host as `/login` — `/opds/app-manifest`.
+   * That route answers 200 (manifest served) or 401 (credentials required) on a
    * supported server, while anything that is not a Tangerine server — or an
    * older Tangerine without the integration — answers 404. Checking it up
    * front reports a wrong URL on the server screen instead of letting the user
@@ -102,7 +96,8 @@ const api = {
       return { ok: false, reason: 'invalid' };
     }
 
-    const manifestUrl = `${baseUrl}/respect-app-manifest`;
+    // The launchable-app manifest lives at /opds/app-manifest.
+    const manifestUrl = `${baseUrl}/opds/app-manifest`;
     let response;
     try {
       response = await httpClient.get(manifestUrl);
@@ -114,62 +109,53 @@ const api = {
     const status = response.status;
     console.log('[API] Server check', manifestUrl, '->', status);
 
-    // 2xx: the manifest was served. 401/403: the route exists but needs
-    // credentials — both prove this is a Tangerine server with app support.
-    if ((status >= 200 && status < 300) || status === 401 || status === 403) {
+    if (status >= 200 && status < 300) {
+      let manifest;
+      try {
+        manifest = await response.json();
+      } catch (e) {
+        // A catch-all web server can answer 200 with HTML for every path.
+        console.warn('[API] Server check response was not JSON:', e.message);
+        return { ok: false, reason: 'not-tangerine', status };
+      }
+      if (!this._isLaunchableAppManifest(manifest)) {
+        console.warn('[API] Server check response is not a launchable-app manifest');
+        return { ok: false, reason: 'not-tangerine', status };
+      }
+      return { ok: true, status };
+    }
+    // 401/403: the route exists but needs credentials — proves this is a
+    // Tangerine server with app support.
+    if (status === 401 || status === 403) {
       return { ok: true, status };
     }
     // 5xx is a server/proxy failure, not evidence of a wrong URL.
     if (status >= 500) return { ok: false, reason: 'unreachable', status };
-    // Everything else (404 in particular) is not a supported Tangerine server.
+    // Anything else (404 in particular) is not a supported Tangerine server.
     return { ok: false, reason: 'not-tangerine', status };
   },
 
-  getRespectUrl() {
-    return localStorage.getItem('respectUrl') || '';
+  /**
+   * True if `doc` looks like the openeel launchable-app manifest served at
+   * `/opds/app-manifest`.
+   */
+  _isLaunchableAppManifest(doc) {
+    if (!doc || typeof doc !== 'object') return false;
+    const type = doc.metadata && doc.metadata['@type'];
+    if (typeof type === 'string' && type.includes('launchable-app')) return true;
+    const links = Array.isArray(doc.links) ? doc.links : [];
+    return links.some((l) => l && (
+      l.rel === 'https://id.openeel.org/rel/app-launch-uri' ||
+      l.rel === 'app-launch-uri'
+    ));
+  },
+
+  getOpdsUrl() {
+    return localStorage.getItem('opdsUrl') || '';
   },
 
   getUsername() {
     return localStorage.getItem('username') || '';
-  },
-
-  /**
-   * The demo password for the demo user (appuser) on the demo server, or null
-   * for any other user/server. Used to auto-fill the login form.
-   */
-  getDemoPassword(username) {
-    if (
-      username === DEMO_USERNAME &&
-      _normalizeServer(this.getBaseUrl()) === _normalizeServer(DEMO_SERVER)
-    ) {
-      return DEMO_PASSWORD;
-    }
-    return null;
-  },
-
-  /**
-   * Whether the given server URL is the always-available demo server.
-   */
-  isDemoServer(server) {
-    return !!server && _normalizeServer(server) === _normalizeServer(DEMO_SERVER);
-  },
-
-  /**
-   * The demo server URL. Used to prefill an empty server field on a first
-   * launch, where there is no remembered server to offer.
-   */
-  getDemoServer() {
-    return DEMO_SERVER;
-  },
-
-  /**
-   * The demo credentials (username + password) when the given server — by
-   * default the current one — is the demo server, or null otherwise. Used to
-   * prefill an untouched credentials screen.
-   */
-  getDemoCredentials(server = this.getBaseUrl()) {
-    if (!this.isDemoServer(server)) return null;
-    return { username: DEMO_USERNAME, password: DEMO_PASSWORD };
   },
 
   /**
@@ -209,8 +195,7 @@ const api = {
     const recent = _getRecentLogins()
       .map((e) => e.server)
       .filter(Boolean);
-    // Demo server is always available (deduped), shown first as the default.
-    return [DEMO_SERVER, ...recent]
+    return recent
       .filter((server, i, arr) =>
         arr.findIndex((s) => _normalizeServer(s) === _normalizeServer(server)) === i);
   },
@@ -220,21 +205,16 @@ const api = {
    */
   getRecentUsernames(server) {
     const target = _normalizeServer(server);
-    const recent = _getRecentLogins()
+    return _getRecentLogins()
       .filter((e) => _normalizeServer(e.server) === target && e.username)
       .map((e) => e.username)
       .filter((u, i, arr) => arr.indexOf(u) === i);
-    // Demo username is always available for the demo server, shown first.
-    if (target === _normalizeServer(DEMO_SERVER)) {
-      return [DEMO_USERNAME, ...recent].filter((u, i, arr) => arr.indexOf(u) === i);
-    }
-    return recent;
   },
 
   /**
    * Clear ONLY the recent login history (the servers/usernames offered as
    * suggestions on the login screens). Does NOT touch the current session
-   * (server URL, username, token, RESPECT data) — if you're logged in you
+   * (server URL, username, token, OPDS manifest) — if you're logged in you
    * stay logged in.
    */
   clearLoginHistory() {
@@ -242,18 +222,29 @@ const api = {
   },
 
   /**
-   * Extract the respectToken from the stored OPDS root document or URL.
+   * The token that authenticates the OPDS feeds: `opdsToken`.
    */
-  _getRespectToken() {
+  _tokenFromUrl(value, base) {
+    try {
+      const url = new URL(value, base || this.getBaseUrl());
+      return url.searchParams.get('opdsToken') || '';
+    } catch (e) {
+      return '';
+    }
+  },
+
+  /**
+   * Extract the OPDS token from the stored OPDS root document or URL.
+   */
+  _getOpdsToken() {
     // First, try to get the token from the stored manifest (if already fetched)
-    const manifest = localStorage.getItem('respectManifest');
+    const manifest = localStorage.getItem('opdsManifest');
     if (manifest) {
       try {
         const parsed = JSON.parse(manifest);
         // 1. Extract token from learningUnits URL
         if (parsed && parsed.learningUnits) {
-          const luUrl = new URL(parsed.learningUnits, this.getBaseUrl());
-          const token = luUrl.searchParams.get('respectToken');
+          const token = this._tokenFromUrl(parsed.learningUnits, this.getBaseUrl());
           if (token) return token;
         }
         // 2. Extract token from links array (the groups/collection feed link)
@@ -267,8 +258,7 @@ const api = {
             l => l && l.href && FEED_RELS.includes(String(l.rel || ''))
           );
           if (catalogLink) {
-            const linkUrl = new URL(catalogLink.href, this.getBaseUrl());
-            const token = linkUrl.searchParams.get('respectToken');
+            const token = this._tokenFromUrl(catalogLink.href, this.getBaseUrl());
             if (token) return token;
           }
         }
@@ -277,16 +267,10 @@ const api = {
       }
     }
 
-    // Fallback: try to extract from respectUrl (URL string)
-    const stored = localStorage.getItem('respectUrl');
+    // Fallback: try to extract from opdsUrl (URL string)
+    const stored = localStorage.getItem('opdsUrl');
     if (!stored) return '';
-    try {
-      const url = new URL(stored, this.getBaseUrl());
-      return url.searchParams.get('respectToken') || '';
-    } catch (e) {
-      // Not parseable
-    }
-    return '';
+    return this._tokenFromUrl(stored, this.getBaseUrl());
   },
 
   /**
@@ -295,7 +279,7 @@ const api = {
    *   1. A top-level `learningUnits` property
    *   2. A `links` entry pointing at the groups feed — servers use different
    *      rels: `http://opds-spec.org/catalog`, `collection`, or a bare href to
-   *      the `/opds/groups` feed (Tangerine respect-app-manifest/v2 uses rel
+   *      the `/opds/groups` feed (Tangerine opds/app-manifest uses rel
    *      `collection`).
    *   3. A `navigation` entry (groups returned directly in manifest)
    * Returns the resolved URL string, or null to fall back to `/groups`.
@@ -373,11 +357,11 @@ const api = {
   },
 
   /**
-   * Resolve the learningUnits (groups) URL from the stored respectUrl.
+   * Resolve the learningUnits (groups) URL from the stored opdsUrl.
    */
   async _resolveLearningUnitsUrl(force = false) {
     // Check if manifest is already cached
-    const manifest = localStorage.getItem('respectManifest');
+    const manifest = localStorage.getItem('opdsManifest');
     if (manifest) {
       try {
         const parsed = JSON.parse(manifest);
@@ -393,36 +377,36 @@ const api = {
           }
         } else {
           console.log('[API] Stored manifest is from a different server — discarding stale copy');
-          localStorage.removeItem('respectManifest');
+          localStorage.removeItem('opdsManifest');
         }
       } catch (e) {
         // Not parseable — proceed to fetch
       }
     }
 
-    // Fetch the manifest from the stored respectUrl
-    const stored = localStorage.getItem('respectUrl');
+    // Fetch the manifest from the stored opdsUrl
+    const stored = localStorage.getItem('opdsUrl');
     if (!stored) return null;
 
     try {
-      console.log('[API] Fetching manifest from respectUrl:', stored);
+      console.log('[API] Fetching manifest from opdsUrl:', stored);
       const response = await httpClient.get(stored, this._cachedGetHeaders(force));
       if (response.ok) {
         const manifest = await response.json();
         console.log('[API] Manifest response:', JSON.stringify(manifest, null, 2).slice(0, 500));
         // Only trust a manifest that belongs to the CURRENT server. If the
-        // stored respectUrl points at a different server than the one the shell
+        // stored opdsUrl points at a different server than the one the shell
         // is connected to (e.g. stale after a RESPECT deep link switched
         // servers without a login), discard it rather than rendering another
         // server's groups/forms.
         if (!this._manifestBelongsToServer(manifest, this.getBaseUrl())) {
-          console.warn('[API] respectUrl manifest belongs to a different server — discarding');
-          localStorage.removeItem('respectManifest');
-          localStorage.removeItem('respectUrl');
+          console.warn('[API] opdsUrl manifest belongs to a different server — discarding');
+          localStorage.removeItem('opdsManifest');
+          localStorage.removeItem('opdsUrl');
           return null;
         }
-        // Cache the resolved OPDS root separately — don't overwrite respectUrl
-        localStorage.setItem('respectManifest', JSON.stringify(manifest));
+        // Cache the resolved OPDS root separately — don't overwrite opdsUrl
+        localStorage.setItem('opdsManifest', JSON.stringify(manifest));
 
         const result = this._resolveDocLearningUnitsUrl(manifest);
         if (result === '__GROUPS_IN_MANIFEST__') {
@@ -439,7 +423,7 @@ const api = {
 
   /**
    * Log in with username/password and persist the session (token, username,
-   * respectUrl). Optionally skip recording the server/username into the
+   * opdsUrl). Optionally skip recording the server/username into the
    * recent-logins history — used by automated RESPECT launches where the user
    * never typed these credentials.
    *
@@ -460,7 +444,17 @@ const api = {
       console.log('[API] POST login error body:', errorText);
       throw new Error('Login failed');
     }
-    const result = await response.json();
+    const rawBody = await response.text();
+    let result;
+    try {
+      result = rawBody ? JSON.parse(rawBody) : null;
+    } catch (e) {
+      console.warn('[API] Login response was not valid JSON:', rawBody.slice(0, 200));
+      throw new Error('The server returned an unexpected response. Please check that the server URL is correct.');
+    }
+    if (!result || typeof result !== 'object') {
+      throw new Error('Login failed');
+    }
     console.log('[API] POST login response data:', JSON.stringify(result, null, 2));
 
     const token = (result.data && result.data.token) || result.token;
@@ -472,19 +466,21 @@ const api = {
       }
     }
 
-    const respectUrlValue = (result.data && result.data.respectUrl) || result.respectUrl;
-    if (respectUrlValue) {
-      if (typeof respectUrlValue === 'object' && respectUrlValue !== null) {
-        localStorage.setItem('respectUrl', JSON.stringify(respectUrlValue));
+    // Current servers send `opdsUrl` (…/opds/app-manifest?opdsToken=…), the
+    // launchable-app manifest URL.
+    const opdsUrlValue = (result.data && result.data.opdsUrl) || result.opdsUrl;
+    if (opdsUrlValue) {
+      if (typeof opdsUrlValue === 'object' && opdsUrlValue !== null) {
+        localStorage.setItem('opdsUrl', JSON.stringify(opdsUrlValue));
       } else {
-        localStorage.setItem('respectUrl', respectUrlValue);
+        localStorage.setItem('opdsUrl', opdsUrlValue);
       }
     }
 
     // Invalidate any cached OPDS root from a previous login/server. It will
-    // be re-fetched from the fresh respectUrl above, so we never show groups
+    // be re-fetched from the fresh opdsUrl above, so we never show groups
     // or forms from an old server or an outdated server state.
-    localStorage.removeItem('respectManifest');
+    localStorage.removeItem('opdsManifest');
 
     // Apply the user's language from the server (source of truth after login).
     // The server may not send it yet, but when it does we honor it — it takes
@@ -500,7 +496,7 @@ const api = {
   },
 
   /**
-   * Establish a real Tangerine session (JWT + respectUrl) from the HTTP Basic
+   * Establish a real Tangerine session (JWT + opdsUrl) from the HTTP Basic
    * credentials supplied on a RESPECT deep link (`auth=Basic <base64>`). The
    * Basic header itself is accepted by the OPDS feeds, but the app's own
    * endpoints (e.g. `/groups`) require the JWT minted by `/login`, so we
@@ -537,7 +533,7 @@ const api = {
   },
 
   async getGroups({ force = false } = {}) {
-    // First try resolving the learningUnits URL (may fetch manifest if respectUrl is a URL)
+    // First try resolving the learningUnits URL (may fetch manifest if opdsUrl is a URL)
     const learningUnitsUrl = await this._resolveLearningUnitsUrl(force);
 
     let data;
@@ -545,7 +541,7 @@ const api = {
     if (learningUnitsUrl === '__GROUPS_IN_MANIFEST__') {
       // Groups are directly in the OPDS root stored in localStorage — parse from there
       console.log('[API] Groups found directly in stored manifest');
-      const manifest = localStorage.getItem('respectManifest');
+      const manifest = localStorage.getItem('opdsManifest');
       if (manifest) {
         try {
           data = JSON.parse(manifest);
@@ -628,13 +624,13 @@ const api = {
 
   /**
    * Construct the OPDS URL for a group's forms list.
-   * Uses the base OPDS pattern: /opds/groups/{groupId}?respectToken=...
+   * Uses the base OPDS pattern: /opds/groups/{groupId}?opdsToken=...
    */
   _buildGroupOpdsUrl(groupId) {
-    const token = this._getRespectToken();
+    const token = this._getOpdsToken();
     const base = this.getBaseUrl();
     if (token) {
-      return `${base}/opds/groups/${groupId}?respectToken=${token}`;
+      return `${base}/opds/groups/${groupId}?opdsToken=${token}`;
     }
     return `${base}/opds/groups/${groupId}`;
   },
@@ -745,8 +741,8 @@ const api = {
 
   logout() {
     localStorage.removeItem('token');
-    localStorage.removeItem('respectUrl');
+    localStorage.removeItem('opdsUrl');
     localStorage.removeItem('username');
-    localStorage.removeItem('respectManifest');
+    localStorage.removeItem('opdsManifest');
   }
 };

@@ -62,6 +62,7 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.openeel.libcache.ipc.client.HttpIpcClient
 import org.openeel.libcache.ipc.client.HttpIpcClientBuilder
 import okhttp3.Interceptor
@@ -145,12 +146,12 @@ class TangyCachePlugin : Plugin() {
     private var pendingCaptureUri: Uri? = null
 
     // ── Cached WebView overlay tracking (a single overlay at a time) ─────────
-    // Lets close / hardware-back know where to land: RESPECT-launched lessons
+    // Lets close / hardware-back know where to land: launcher-launched lessons
     // hand the user back to the launcher; normally-opened forms just reveal the
     // Tangerine page underneath (the form list they were opened from).
     private var currentWebViewRoot: ViewGroup? = null
     private var currentWebView: WebView? = null
-    private var currentRespectLaunch: Boolean = false
+    private var currentLauncherLaunch: Boolean = false
     private var currentIpcPackage: String? = null
     private var cachedWebViewBackCallback: OnBackPressedCallback? = null
 
@@ -193,11 +194,26 @@ class TangyCachePlugin : Plugin() {
     private var ipcHttpClient: HttpIpcClient? = null
     private var ipcHttpClientPackage: String? = null
 
-    // The RESPECT launcher package. When this app is opened DIRECTLY (not
-    // launched by the launcher) we still treat the launcher's HTTP-over-IPC
-    // cache as an extra offline source, adopting whatever it serves into our
-    // own cache so we become self-sufficient.
-    private val DEFAULT_RESPECT_PACKAGE = "world.respect.app"
+    // The RESPECT launcher. It used to ship as `world.respect.app`; the current build is
+    // `org.openeel.app` (OpenEEL), so prefer that and fall back to the old id for devices
+    // that still have the previous package installed.
+    private val RESPECT_LAUNCHER_PACKAGES = listOf("org.openeel.app", "world.respect.app")
+
+    /**
+     * The launcher installed on this device that exposes the HTTP-over-IPC service, or
+     * null when there is none. Used when this app is opened DIRECTLY (not launched by the
+     * launcher): the launcher's cache is then an extra offline source, adopted into our
+     * own cache so we become self-sufficient.
+     */
+    private fun respectLauncherFor(act: Activity): String? = RESPECT_LAUNCHER_PACKAGES.firstOrNull { pkg ->
+        try {
+            act.packageManager.queryIntentServices(
+                Intent("org.openeel.action.httpoveripc.connect").setPackage(pkg), 0
+            ).isNotEmpty()
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     private fun cacheDir(): File {
         val dir = File(activity?.cacheDir, "tangy-cache")
@@ -694,13 +710,10 @@ class TangyCachePlugin : Plugin() {
         // asked the launcher, so don't ask again here.
         if (!currentIpcPackage.isNullOrBlank()) return null
         val act = activity ?: return null
-        // Only bind when the launcher is actually installed and exposes the
-        // service so we never stall a page load on an unresolvable package.
-        val probe = Intent("org.openeel.action.httpoveripc.connect").setPackage(DEFAULT_RESPECT_PACKAGE)
-        if (act.packageManager.queryIntentServices(probe, 0).isEmpty()) {
-            return null
-        }
-        val client = ensureIpcClient(DEFAULT_RESPECT_PACKAGE) ?: return null
+        // Only bind when a launcher is actually installed and exposes the service, so we
+        // never stall a page load on an unresolvable package.
+        val respectPackage = respectLauncherFor(act) ?: return null
+        val client = ensureIpcClient(respectPackage) ?: return null
         return try {
             val ipcRequest = request.newBuilder()
                 .header("Cache-Control", "only-if-cached")
@@ -715,7 +728,7 @@ class TangyCachePlugin : Plugin() {
                     ipcResponse.headers[name]?.let { headers[name] = it }
                 }
                 storeBytesOnDisk(url, contentType, bodyBytes, headers)
-                Log.d(TAG, "RespectIpcCache OFFLINE_ADOPT $url via $DEFAULT_RESPECT_PACKAGE")
+                Log.d(TAG, "RespectIpcCache OFFLINE_ADOPT $url via $respectPackage")
                 val rebuilt = Response.Builder()
                     .request(request)
                     .protocol(okhttp3.Protocol.HTTP_1_1)
@@ -1337,26 +1350,26 @@ class TangyCachePlugin : Plugin() {
         (rootLayout.parent as? ViewGroup)?.removeView(rootLayout)
 
         // Capture + clear the per-overlay state before deciding where to land.
-        val wasRespectLaunch = currentRespectLaunch
+        val wasLauncherLaunch = currentLauncherLaunch
         val ipcPackage = currentIpcPackage
         currentWebViewRoot = null
         currentWebView = null
-        currentRespectLaunch = false
+        currentLauncherLaunch = false
         currentIpcPackage = null
         closeIpcClient()
         unregisterCachedWebViewBackHandler()
 
-        // A RESPECT-launched lesson hands the user back to the launcher that
+        // A launcher-launched lesson hands the user back to the launcher that
         // opened it (same behaviour as form completion). Any other form just
         // reveals the Tangerine page underneath — i.e. the form list it was
         // opened from.
-        if (wasRespectLaunch) {
+        if (wasLauncherLaunch) {
             finishAndReturnToLauncher(ipcPackage)
         }
     }
 
-    /** Extract the RESPECT launcher package from a lesson URL, if present. */
-    private fun urlRespectIpcPackage(url: String): String? {
+    /** Extract the launcher package from a lesson URL, if present. */
+    private fun urlLauncherIpcPackage(url: String): String? {
         return try {
             Uri.parse(url).getQueryParameter("xapiIpcPackage")
         } catch (_: Exception) {
@@ -1369,8 +1382,8 @@ class TangyCachePlugin : Plugin() {
      * overlay is open. Without this, back is handled by Capacitor and only
      * navigates the hidden shell underneath. While the overlay is open:
      *  - a lesson with its own history steps back through it first;
-     *  - at the lesson root, back closes the overlay (returning to the RESPECT
-     *    launcher for RESPECT-launched lessons, or to the Tangerine list otherwise).
+     *  - at the lesson root, back closes the overlay (returning to the
+     *    launcher for launcher-launched lessons, or to the Tangerine list otherwise).
      */
     private fun registerCachedWebViewBackHandler() {
         val act = activity ?: return
@@ -1453,9 +1466,9 @@ class TangyCachePlugin : Plugin() {
         // it too: the form is where sample data actually gets edited.
         val demoMode = call.getBoolean("demoMode", false) ?: false
         val demoModeLabel = call.getString("demoModeLabel") ?: "DEMO MODE"
-        // RESPECT-launched lessons (opened via a deep link from the launcher):
+        // Launcher-launched lessons (opened via a deep link from the launcher):
         // closing or backing out of them returns the user to the launcher.
-        val launchedFromRespect = call.getBoolean("launchedFromRespect", false) ?: false
+        val launchedFromLauncher = call.getBoolean("launchedFromLauncher", false) ?: false
         val ipcPackageParam = call.getString("ipcPackage")
 
         val activity = activity ?: return call.reject("Activity not available")
@@ -1471,7 +1484,7 @@ class TangyCachePlugin : Plugin() {
                     overlayContentFrame = null
                     currentWebViewRoot = null
                     currentWebView = null
-                    currentRespectLaunch = false
+                    currentLauncherLaunch = false
                     currentIpcPackage = null
                     closeIpcClient()
                 }
@@ -1634,14 +1647,14 @@ class TangyCachePlugin : Plugin() {
                 rootLayout.post { ViewCompat.requestApplyInsets(rootLayout) }
 
                 // Track the overlay so closing / backing out of it knows where to
-                // land: RESPECT-launched lessons return to the launcher that opened
+                // land: launcher-launched lessons return to the launcher that opened
                 // them; any other form just reveals the Tangerine page underneath.
-                val respectIpc = ipcPackageParam?.takeIf { it.isNotBlank() }
-                    ?: urlRespectIpcPackage(url)
+                val launcherIpc = ipcPackageParam?.takeIf { it.isNotBlank() }
+                    ?: urlLauncherIpcPackage(url)
                 currentWebViewRoot = rootLayout
                 currentWebView = webView
-                currentRespectLaunch = launchedFromRespect || respectIpc != null
-                currentIpcPackage = respectIpc
+                currentLauncherLaunch = launchedFromLauncher || launcherIpc != null
+                currentIpcPackage = launcherIpc
                 registerCachedWebViewBackHandler()
 
                 webView.loadUrl(url)
@@ -2155,6 +2168,71 @@ class TangyCachePlugin : Plugin() {
     /** Replay every queued xAPI batch; returns how many were delivered. */
     private suspend fun replayQueuedXapi(): Int = XapiDelivery.deliverPending(contextForWork())
 
+    // ── Partial form state ───────────────────────────────────────────────
+    //
+    // A survey form saves nothing until the response is submitted, so the lesson WebView
+    // keeps a half-finished response as an xAPI state document. RESPECT's xAPI-over-IPC
+    // service has no state resource (XapiResource is statements/agents/activities only),
+    // so the document is stored here - durable, offline, scoped per form and user by the
+    // key the player passes - and mirrored to the lesson endpoint when the launch named one.
+
+    /**
+     * Client for the endpoint mirror. Deliberately not [okHttpClient]: that one runs
+     * CacheInterceptor, and a state GET served from the HTTP cache would restore an
+     * older document than the one the server holds.
+     */
+    private val stateHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // One mirror in flight per document: item saves can arrive faster than a slow
+    // endpoint answers, and queueing them all would only replay stale documents.
+    private val stateMirrorsInFlight = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Best-effort PUT of a saved document to the launch's lesson endpoint, off the main
+     * thread. Failure is logged and otherwise ignored: the local copy is what restore
+     * reads, so a server that is slow, down or unreachable cannot lose the user's answers.
+     */
+    private fun mirrorFormState(hint: FormStateHint, body: String) {
+        val key = listOf(hint.stateId, hint.activityId, hint.agent, hint.registration).joinToString("|")
+        if (stateMirrorsInFlight.putIfAbsent(key, true) != null) return
+        scope.launch {
+            try {
+                val request = Request.Builder()
+                    .url(formStateUrl(hint))
+                    .put(body.toRequestBody("application/json".toMediaType()))
+                    .header("X-Experience-API-Version", "1.0.1")
+                    .apply { if (hint.auth.isNotBlank()) header("Authorization", hint.auth) }
+                    .build()
+                stateHttpClient.newCall(request).execute().use { response ->
+                    Log.i(TAG, "Form state mirrored to ${hint.endpoint}: HTTP ${response.code}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Form state mirror failed: ${e.message}")
+            } finally {
+                stateMirrorsInFlight.remove(key)
+            }
+        }
+    }
+
+    /** `endpoint` + `activities/state?...`, concatenated the way xAPI addresses resources. */
+    private fun formStateUrl(hint: FormStateHint): String {
+        val base = if (hint.endpoint.endsWith("/")) hint.endpoint else hint.endpoint + "/"
+        val query = buildString {
+            append("activityId=").append(Uri.encode(hint.activityId))
+            append("&agent=").append(Uri.encode(hint.agent))
+            append("&stateId=").append(Uri.encode(hint.stateId))
+            if (hint.registration.isNotBlank()) {
+                append("&registration=").append(Uri.encode(hint.registration))
+            }
+        }
+        return base + "activities/state?" + query
+    }
+
     /**
      * Shared relay used by both the Capacitor @PluginMethod and the WebView TangyCacheBridge.
      * Runs off the main thread; onResult is invoked on the plugin's IO scope.
@@ -2391,6 +2469,78 @@ class TangyCachePlugin : Plugin() {
         }
 
         /**
+         * Partial form state (a half-finished survey response) for [key].
+         *
+         * Local read only, on purpose: this call runs on the WebView's JS thread, and the
+         * whole point of the device copy is that it is always present and always fast.
+         * The endpoint copy is a mirror written on save, never the restore source - a
+         * state GET on the JS thread could block the form for the length of a timeout.
+         */
+        @android.webkit.JavascriptInterface
+        fun getFormState(key: String, hintJson: String): String? {
+            val state = FormStateStore.read(this@TangyCachePlugin.contextForWork(), key)
+            Log.i(TAG, "TangyCacheBridge.getFormState($key) -> ${state?.length ?: 0} bytes")
+            return state
+        }
+
+        /**
+         * Called on every item save. Returns true only once the document is on disk; the
+         * mirror to the launcher (RESPECT-launched, over IPC) or to the lesson endpoint
+         * (standalone launcher-less launch) is fire-and-forget, so a slow or unreachable
+         * server never holds up the form.
+         */
+        @android.webkit.JavascriptInterface
+        fun putFormState(key: String, hintJson: String, body: String): Boolean {
+            val stored = FormStateStore.write(this@TangyCachePlugin.contextForWork(), key, body)
+            Log.i(TAG, "TangyCacheBridge.putFormState($key) -> stored=$stored (${body.length} bytes)")
+            if (stored) {
+                val hint = FormStateHint.parse(hintJson)
+                if (hint.canMirror()) {
+                    if (hint.ipcPackage.isNotBlank()) {
+                        // RESPECT-launched: the launcher owns the school LRS and accepts state
+                        // documents over the same Binder service as statements (launcher 1.0.50+).
+                        this@TangyCachePlugin.scope.launch {
+                            XapiStateRelay.put(this@TangyCachePlugin.contextForWork(), hint, body)
+                        }
+                    } else {
+                        this@TangyCachePlugin.mirrorFormState(hint, body)
+                    }
+                }
+            }
+            return stored
+        }
+
+        /**
+         * Async read of a document this device does not have yet: the launcher may hold one from
+         * another device, and only an IPC round trip can tell. The answer is delivered to the
+         * page through `window.__tangyFormStateResponse(requestId, json)`; a local copy is written
+         * first so the next page load does not need the round trip again.
+         */
+        @android.webkit.JavascriptInterface
+        fun requestFormState(key: String, hintJson: String, requestId: String) {
+            this@TangyCachePlugin.scope.launch {
+                val ctx = this@TangyCachePlugin.contextForWork()
+                val local = FormStateStore.read(ctx, key)
+                val remote = if (local == null) {
+                    XapiStateRelay.get(ctx, FormStateHint.parse(hintJson))
+                } else {
+                    null
+                }
+                if (remote != null) FormStateStore.write(ctx, key, remote)
+                val payload = local ?: remote ?: ""
+                val webView = this@TangyCachePlugin.currentWebView
+                withContext(Dispatchers.Main) {
+                    webView?.evaluateJavascript(
+                        "window.__tangyFormStateResponse && window.__tangyFormStateResponse(" +
+                            gson.toJson(requestId) + ", " + gson.toJson(payload) + ")",
+                        null
+                    )
+                }
+                Log.i(TAG, "TangyCacheBridge.requestFormState($key) -> ${payload.length} bytes")
+            }
+        }
+
+        /**
          * Called by the injected form-submit watcher (FORM_SUBMIT_WATCH_SCRIPT) once a
          * form run in this WebView reaches the player's "form submitted" success
          * state. Forms opened from the Tangerine group/form list close and reveal
@@ -2401,7 +2551,7 @@ class TangyCachePlugin : Plugin() {
         @android.webkit.JavascriptInterface
         fun formSubmitted() {
             val root = currentWebViewRoot ?: return
-            if (currentRespectLaunch) return
+            if (currentLauncherLaunch) return
             Log.i(TAG, "Form submitted - closing cached WebView back to the form list")
             activity?.runOnUiThread {
                 // Guard against a newer overlay having replaced this one in the

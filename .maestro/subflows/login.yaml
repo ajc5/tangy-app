@@ -7,11 +7,8 @@ appId: org.tangerinecentral.tangerine
 ---
 - runFlow: "goto_login_step2.yaml"
 
-# The demo server prefills appuser/Password1! into an untouched form, so tap the
-# right edge of each field first: that lands on the field's clear (X) button
-# when it has text (emptying it and keeping the caret in it), and simply focuses
-# the input when it is already empty. Typing straight into a prefilled field
-# would append to the demo value instead of replacing it.
+# The fields start empty; tapping the right edge focuses the input (and lands on
+# its clear button, if any remembered text is present) before typing.
 - tapOn:
     id: "username"
     point: "95%,50%"

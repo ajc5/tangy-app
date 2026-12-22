@@ -7,7 +7,7 @@
 # submission in the app (022).
 #
 # Requires: R1 to have added the Tangerine app, and the app to be installed.
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - runFlow: "../subflows/respect_goto_base_form.yaml"
 - tapOn: "Open"

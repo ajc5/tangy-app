@@ -25,4 +25,37 @@ RESPECT test cases - https://github.com/UstadMobile/Respect/wiki/Compatible-app-
     g. Disconnect from the internet and uninstall the Tangerine app and open the next form/task via the assignment from Respect. 
     h. It should open in a webview. 
     i. Submit the form. Reconnect to the internet. 
-    j. Check the form/task is completed in the Respect assignment. 
+    j. Check the form/task is completed in the Respect assignment.
+
+
+test case branches:
+1. internet - offline vs online
+2. launcher:
+    - respect launched webview
+    - respect launched tangerine app
+        - tangerine app login - logged in (user1, appuser) vs out
+    - standalone tangerine app
+        tangerine app login - logged in (user1, appuser) vs out
+3. save and restore form state (unique to user and form version):
+    - standalone Tangerine (statescope + webview local storage)
+    - respect launched webview and tangerine app (xapi state api)
+4. tangerine server - demo vs client-provided
+
+
+Partial form state (survey forms only):
+1. Standalone Tangerine:
+    a. Log in and open a survey. Enter an answer without submitting, wait for the "Draft saved" indicator, then force-stop and reopen the same form as the same user. The answer should be restored.
+    b. Submit the survey and reopen it. The submitted response should not be restored as a draft.
+    c. Open the same form as a different user. The previous user's answers should not be restored.
+    d. Change the form structure (for example, add an input or change its options), publish and reopen it. Answers from the previous form version should not be restored.
+2. RESPECT-launched Tangerine app:
+    a. Open an assigned survey in Tangerine, enter an answer without submitting, wait for "Draft saved", then force-stop and reopen the same task as the same user. The answer should be restored.
+3. RESPECT-launched WebView:
+    a. Uninstall Tangerine so RESPECT opens the assigned survey in its WebView. Enter an answer without submitting, wait for "Draft saved", close and reopen the task as the same user. The answer should be restored; allow up to 30 seconds for the state read.
+4. Repeat the applicable save-and-restore cases offline after the draft has been saved. The draft should still be restored.
+
+Offline download (cached forms):
+1. Download a form with the Download icon without ever opening it. Disconnect from the internet and open it from the form list. The form should open and be usable offline.
+2. After opening a cached form while connected, it should still show the green tick on the form list (the cached copy is the one that was downloaded).
+3. While connected, a form published after the device last downloaded it should show the orange "update available" tick; tapping it updates the cached copy and it turns green.
+4. Delete one file of a cached form from the device cache, then reopen the form list. The form should no longer show a tick until it is downloaded again.

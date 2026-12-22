@@ -25,7 +25,7 @@
 # Requires: RESPECT_ADMIN_ACCOUNT (the display name the Accounts screen shows,
 # e.g. "Admin Admin"), that account to have been used on this device before, and
 # the network (RESPECT needs its data to render Home).
-appId: world.respect.app
+appId: org.openeel.app
 ---
 # launchApp only RESUMES: a cold start would undo the account selection (above).
 - launchApp

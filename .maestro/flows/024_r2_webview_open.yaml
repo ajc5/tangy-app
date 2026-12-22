@@ -10,7 +10,7 @@
 # submission result on both servers.
 #
 # Precondition (done by the driver): `adb uninstall org.tangerinecentral.tangerine`
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - runFlow: "../subflows/respect_goto_base_form.yaml"
 - tapOn: "Open"

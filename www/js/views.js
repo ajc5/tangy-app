@@ -1,6 +1,12 @@
+// External help page (hosted on Firebase Hosting; can be redirected to the
+// official Tangerine docs later without an app update).
+const HELP_URL = 'https://tangerinecentral-help.web.app/';
+
 // View management
 const views = {
   _history: [],
+  _serverCheckId: 0,
+  _serverChecking: false,
   _currentGroupId: null,
   _currentGroupName: null,
   // Set when the server rejected our token, so background jobs that fail as a
@@ -17,11 +23,27 @@ const views = {
   _markCached(key) {
     this._cachedItems.add(key);
     localStorage.setItem('cached-items', JSON.stringify([...this._cachedItems]));
+    this._invalidateBadgeVerification(key);
   },
 
   _unmarkCached(key) {
     this._cachedItems.delete(key);
     localStorage.setItem('cached-items', JSON.stringify([...this._cachedItems]));
+    this._invalidateBadgeVerification(key);
+  },
+
+  /**
+   * Rows are painted, and repainted, many times per screen; a completeness check
+   * stats every file a form pinned. Remember the answer briefly and forget it the
+   * moment anything that could change it does (mark, unmark, pin, uncache).
+   */
+  _badgeVerification: new Map(),
+  _BADGE_VERIFY_TTL_MS: 30000,
+
+  _invalidateBadgeVerification(key) {
+    if (!this._badgeVerification) this._badgeVerification = new Map();
+    if (key) this._badgeVerification.delete(key);
+    else this._badgeVerification.clear();
   },
 
   _isCached(key) {
@@ -97,7 +119,7 @@ const views = {
    * Each response is deleted only once the server accepts it, so `failed` can be
    * non-zero while `synced` is too.
    *
-   * @returns {Promise<{synced: number, failed: number, skipped: boolean}|null>}
+   * @returns {Promise<{synced: number, failed: number, skipped: boolean, error?: boolean}|null>}
    */
   async _uploadQueuedResponses() {
     const plugin = window.Capacitor?.Plugins?.TangyCache;
@@ -112,7 +134,9 @@ const views = {
       };
     } catch (e) {
       console.warn('[VIEWS] Uploading queued responses failed:', e);
-      return null;
+      // Same shape as a normal result (with `error`) so the sync summary can
+      // report it: a thrown drain must not read as "nothing to upload".
+      return { synced: 0, failed: 0, skipped: false, error: true };
     }
   },
 
@@ -121,9 +145,9 @@ const views = {
    * forms.
    *
    * Responses go first because they are the only unsent data here — a form
-   * update is only a refresh — and the update half keeps its own progress and
-   * summary toasts, so it speaks last. A failed upload is re-reported at the end
-   * so a successful form update can never mask it.
+   * update is only a refresh. Both halves feed ONE summary toast: there is a
+   * single toast element, so two messages would overwrite each other, and the
+   * forms half used to be the only one that ever got to speak on success.
    */
   async _onHeaderSync(buttonEl, onSync) {
     if (this._headerSyncRunning) return;
@@ -133,17 +157,16 @@ const views = {
       buttonEl.setAttribute('aria-busy', 'true');
       buttonEl.setAttribute('aria-label', t('sync.buttonBusy'));
     }
+    let pending = null;
     try {
-      const pending = await this._uploadQueuedResponses();
-      await onSync();
-      if (pending && pending.failed > 0) {
-        this._toast(pending.synced > 0
-          ? t('responses.partial', { updated: pending.synced, failed: pending.failed })
-          : t('responses.failed'));
-      }
+      pending = await this._uploadQueuedResponses();
+      const formsResult = await onSync();
+      const summary = this._syncSummaryMessage(pending, formsResult);
+      if (summary) this._toast(summary, 3000);
     } catch (e) {
       console.warn('[VIEWS] Sync failed:', e);
-      this._toast(t('sync.failed'));
+      // Never lose a queued-response failure just because the forms half threw.
+      this._toast(this._syncSummaryMessage(pending, { outcome: 'failed' }), 3000);
     } finally {
       this._headerSyncRunning = false;
       if (buttonEl) {
@@ -155,6 +178,49 @@ const views = {
       // the queue, and the update cleared (or refreshed) the stale marks.
       await this._refreshSyncDot();
     }
+  },
+
+  /**
+   * One toast for both halves of a sync: upload outcome first (failure wording
+   * wins over success), then the forms outcome. Returns '' when there is
+   * nothing worth saying (e.g. the user navigated away mid-sync).
+   *
+   * @param {{synced:number, failed:number, skipped:boolean, error?:boolean}|null} pending
+   * @param {{outcome:string, done?:number, failed?:number}|undefined} formsResult
+   */
+  _syncSummaryMessage(pending, formsResult) {
+    const parts = [];
+    if (pending) {
+      if (pending.skipped) {
+        parts.push(t('responses.inProgress'));
+      } else if (pending.error || pending.failed > 0) {
+        parts.push(pending.synced > 0
+          ? t('responses.partial', { updated: pending.synced, failed: pending.failed })
+          : t('responses.failed'));
+      } else if (pending.synced > 0) {
+        parts.push(t('responses.uploaded', { count: pending.synced }));
+      }
+    }
+    switch (formsResult && formsResult.outcome) {
+      case 'upToDate':
+        parts.push(t('sync.upToDate'));
+        break;
+      case 'updated':
+        parts.push(t('sync.updated', { count: formsResult.done }));
+        break;
+      case 'partial':
+        parts.push(t('sync.partial', { updated: formsResult.done, failed: formsResult.failed }));
+        break;
+      case 'cancelled':
+        parts.push(t('sync.cancelled'));
+        break;
+      case 'failed':
+        parts.push(t('sync.failed'));
+        break;
+      default:
+        break;
+    }
+    return parts.join(' · ');
   },
 
   // ── In-flight download registry ─────────────────────────────────────────
@@ -438,24 +504,76 @@ const views = {
     buttonEl.innerHTML = this._downloadProgressMarkup(undefined, true);
   },
 
-  // After the form list renders, flip a form's download icon to ✓ when the native cache
-  // actually holds the form's shell URL. This makes the badge reflect content
-  // that was ADOPTED from the RESPECT launcher's cache (either served during a
-  // RESPECT-launched session or during an offline direct open), not only items
-  // explicitly pinned here. It also re-marks items that were previously pinned
-  // so the badge stays correct across sessions.
+  // After the form list renders, make a form's download icon tell the truth.
+  //
+  // Two answers can make a badge wrong, and both are checked here:
+  //  * content on disk that this app never pinned (adopted from the launcher's
+  //    cache, or downloaded before the mark existed) - adopt it;
+  //  * a mark that claims a complete copy while the device no longer holds every
+  //    published file - demote it, instead of showing a tick that cannot open.
   async _reconcileFormBadge(buttonEl, formUrl, groupId) {
     try {
       const formKey = 'form:' + formUrl;
-      if (this._isCached(formKey) || this._isCached('group:' + groupId)) return;
+      const groupCached = this._isCached('group:' + groupId);
       const baseUrl = formUrl.replace(/#.*$/, '');
-      if (await this._urlIsCached(baseUrl)) {
-        this._markCached(formKey);
-        const existing = this._getPinnedUrls(formKey);
-        if (!existing.includes(baseUrl)) {
-          existing.push(baseUrl);
-          this._savePinnedUrls(formKey, existing);
+
+      if (this._isCached(formKey) || groupCached) {
+        const recordedUrls = this._getPinnedUrls(formKey);
+        const { complete, missing } = await this._verifyPinnedCompleteness(formKey);
+        if (!complete) {
+          // A group pin verifies the group's own key; a form inside it is expected
+          // to hold its own copy too, and it just did not. Files the pin claims but
+          // the device no longer has: this copy cannot be trusted to open offline.
+          console.warn('[VIEWS] Cached form is incomplete;', missing.length,
+            'file(s) not on disk (e.g.', missing.slice(0, 3), '):', formUrl);
+          this._unmarkCached(formKey);
+          // The group's green check is "every form inside is here": one of them no
+          // longer is, so the group must stop claiming a complete copy.
+          this._refreshGroupBadgeForFormKey(formKey);
+          if (buttonEl._dlBusy) return;
+          this._setDownloadBtnUncached(buttonEl);
+          return;
         }
+        // The copy is intact - but is it still the release the server publishes?
+        // A pin records the URLs it downloaded; when the release has been
+        // republished those names change (hashed bundles), and a device holding
+        // the old ones is cached-but-behind, not wrong. Offline the manifest
+        // cannot be read, and then the copy in hand is the best answer there is.
+        const manifest = await this._fetchReleaseManifest(baseUrl);
+        if (manifest) {
+          const expected = this._manifestExpectations(manifest, baseUrl).urls;
+          const missingFromPin = expected.filter(url => !recordedUrls.includes(url));
+          if (missingFromPin.length > 0) {
+            this._setFormStaleMark(formUrl, true);
+            if (!buttonEl._dlBusy) this._setDownloadBtnStale(buttonEl);
+            return;
+          }
+          if (this._isFormMarkedStale(formUrl)) {
+            this._setFormStaleMark(formUrl, false);
+            if (!buttonEl._dlBusy) this._setDownloadBtnCached(buttonEl);
+            return;
+          }
+        }
+        return;
+      }
+
+      if (await this._urlIsCached(baseUrl)) {
+        // Content this app did not pin (fetched during an earlier session, or
+        // handed over by a launcher) is adopted only when the release's own file
+        // list says the whole form is here: adopting a shell on its own is how a
+        // form used to show a tick and then fail to open offline.
+        const manifest = await this._fetchReleaseManifest(baseUrl);
+        const pin = manifest ? this._manifestExpectations(manifest, baseUrl) : null;
+        const candidateUrls = pin ? [...new Set([baseUrl, ...pin.urls])] : [baseUrl];
+        const { complete } = await this._verifyPinnedCompleteness(formKey, candidateUrls);
+        if (!complete) {
+          console.log('[VIEWS] Not adopting a partial on-disk copy of:', formUrl);
+          if (!buttonEl._dlBusy) this._setDownloadBtnUncached(buttonEl);
+          return;
+        }
+        this._markCached(formKey);
+        this._savePinnedUrls(formKey, candidateUrls);
+        this._savePinnedExpectations(formKey, pin ? pin.expectations : {});
         // This probe is async, so a download the user started in the meantime
         // may already own the button — never stomp its spinner or its cancel.
         if (buttonEl._dlBusy) return;
@@ -481,9 +599,9 @@ const views = {
       /\/releases\/prod\/online-survey-apps\/([^/]+)\/([^/]+)\//
     );
     if (!match) return null;
-    const token = (api._getRespectToken ? api._getRespectToken() : '') || '';
+    const token = (api._getOpdsToken ? api._getOpdsToken() : '') || '';
     return `${api.getBaseUrl()}/opds/groups/${match[1]}/${match[2]}` +
-      (token ? `?respectToken=${token}` : '');
+      (token ? `?opdsToken=${token}` : '');
   },
 
   // ── Stale-cache bookkeeping ─────────────────────────────────────────────
@@ -546,7 +664,7 @@ const views = {
    * reading order and images.
    *
    * Deliberately excludes `metadata.modified`, `Last-Modified` and the
-   * descriptor's own links (they carry the respectToken). Those move when a
+   * descriptor's own links (they carry the opdsToken). Those move when a
    * form is merely published/unpublished or the server rebuilds the release,
    * which must never look like a content change.
    */
@@ -791,8 +909,13 @@ const views = {
    * conditional GETs mean unchanged files cost a 304 rather than a full
    * transfer.
    *
-   * Driven by the menu's "Update Downloaded Forms" item (`renderHeader`); progress
-   * and the outcome are reported by toast and by the download rings on the form rows.
+   * Driven by the menu's "Update Downloaded Forms" item (`renderHeader`);
+   * progress shows by toast and by the download rings on the form rows, but the
+   * outcome is RETURNED rather than toasted — _onHeaderSync merges it with the
+   * queued-response result into one message, since there is only one toast slot.
+   *
+   * @returns {{outcome:'upToDate'|'updated'|'partial'|'cancelled'|'failed'|'none',
+   *            done?:number, failed?:number}}
    */
   async _syncForms(groupId, groupName) {
     // 1. Refresh the feed, then reconcile the EXISTING rows in place — no page
@@ -804,10 +927,9 @@ const views = {
       forms = await api.getFormsForGroup(groupId, { force: true });
     } catch (e) {
       console.warn('[VIEWS] Sync could not refresh the form list:', e.message);
-      this._toast(t('sync.failed'));
-      return;
+      return { outcome: 'failed' };
     }
-    if (!document.getElementById('form-list')) return;   // user navigated away
+    if (!document.getElementById('form-list')) return { outcome: 'none' };   // user navigated away
 
     forms.sort((a, b) => {
       const nameA = (a.title || a.name || a.id || '').toLowerCase();
@@ -836,12 +958,11 @@ const views = {
     // current, and they must show that without a re-render.
     (this._formRows || []).forEach(row => this._paintFormRow(row));
     if (staleAll.length === 0) {
-      this._toast(t('sync.upToDate'));
-      return;
+      return { outcome: 'upToDate' };
     }
     if (stale.length === 0) {
       // Every stale form is already updating on its own row.
-      return;
+      return { outcome: 'none' };
     }
 
     // 3. Update the stale forms one by one, on their own row buttons — the
@@ -862,14 +983,11 @@ const views = {
     });
 
     if (this._syncCancelled) {
-      this._toast(t('sync.cancelled'));
-      return;
+      return { outcome: 'cancelled' };
     }
-    if (failed === 0) {
-      this._toast(t('sync.updated', { count: done }));
-    } else {
-      this._toast(t('sync.partial', { updated: done, failed }));
-    }
+    return failed === 0
+      ? { outcome: 'updated', done }
+      : { outcome: 'partial', done, failed };
   },
 
   /** Any cached form of this group known to be behind the server? */
@@ -1202,12 +1320,164 @@ const views = {
     const map = JSON.parse(localStorage.getItem('cached-urls') || '{}');
     map[key] = Array.isArray(urls) ? urls : [];
     localStorage.setItem('cached-urls', JSON.stringify(map));
+    this._invalidateBadgeVerification(key);
   },
 
   _removePinnedUrls(key) {
     const map = JSON.parse(localStorage.getItem('cached-urls') || '{}');
     delete map[key];
     localStorage.setItem('cached-urls', JSON.stringify(map));
+  },
+
+  // ── What a pin is expected to hold, and whether it really does ──────────
+  //
+  // `cached-items` is written when a download reported success, which is not the
+  // same thing as "every file the player will ask for is on disk". A pin that
+  // missed the bundle its index.html references still looked green and then could
+  // not open offline (net::ERR_INTERNET_DISCONNECTED). These two maps and
+  // _verifyPinnedCompleteness() make the tick mean what it says:
+  //
+  //  * `cached-expectations`: key → { url: size } from the release's manifest.json
+  //    (when the release has one), so a file of the wrong size counts as missing.
+  //  * the pinned URL list itself covers everything the release does not own
+  //    (tangy-form, translations) and is what gets evicted on uncache.
+
+  _getPinnedExpectations(key) {
+    try {
+      const map = JSON.parse(localStorage.getItem('cached-expectations') || '{}');
+      return map[key] || {};
+    } catch (e) { return {}; }
+  },
+
+  _savePinnedExpectations(key, expectations) {
+    const map = JSON.parse(localStorage.getItem('cached-expectations') || '{}');
+    if (expectations && Object.keys(expectations).length > 0) map[key] = expectations;
+    else delete map[key];
+    localStorage.setItem('cached-expectations', JSON.stringify(map));
+    this._invalidateBadgeVerification(key);
+  },
+
+  _removePinnedExpectations(key) {
+    const map = JSON.parse(localStorage.getItem('cached-expectations') || '{}');
+    delete map[key];
+    localStorage.setItem('cached-expectations', JSON.stringify(map));
+  },
+
+  /**
+   * Cache metadata for many URLs in one native call. Falls back to one call per
+   * URL when the installed plugin has no `getCacheInfo` (older app builds).
+   * @returns {Promise<Map<string, {cached: boolean, sizeBytes: number}>>}
+   */
+  async _cacheInfoFor(urls) {
+    const plugin = window.Capacitor?.Plugins?.TangyCache;
+    const info = new Map();
+    if (!plugin || !Array.isArray(urls) || urls.length === 0) return info;
+    if (plugin.getCacheInfo) {
+      try {
+        const result = await plugin.getCacheInfo({ urls });
+        for (const entry of (result && result.entries) || []) {
+          info.set(entry.url, { cached: !!entry.cached, sizeBytes: entry.sizeBytes || 0 });
+        }
+        return info;
+      } catch (e) {
+        console.warn('[VIEWS] getCacheInfo failed:', e);
+      }
+    }
+    for (const url of urls) {
+      info.set(url, { cached: await this._urlIsCached(url), sizeBytes: 0 });
+    }
+    return info;
+  },
+
+  /**
+   * Is everything this pin claims to hold actually on disk?
+   *
+   * Expects every recorded URL (the complete resource set the release published)
+   * to have a cache entry, and — where the release manifest gave a size — that
+   * entry to have that many bytes. An empty pin list means "nothing was recorded",
+   * which is not something to paint green.
+   *
+   * @param {string} key  `form:<url>`
+   * @param {string[]} [urls]  The set to check, defaulting to what was recorded.
+   */
+  async _verifyPinnedCompleteness(key, urls = null) {
+    if (!this._badgeVerification) this._badgeVerification = new Map();
+    if (!urls) {
+      const cached = this._badgeVerification.get(key);
+      if (cached && (Date.now() - cached.at) < this._BADGE_VERIFY_TTL_MS) return cached.value;
+    }
+    const expectedUrls = urls || this._getPinnedUrls(key);
+    if (!expectedUrls || expectedUrls.length === 0) return { complete: false, missing: [] };
+    const expectations = this._getPinnedExpectations(key);
+    const info = await this._cacheInfoFor(expectedUrls);
+    const missing = [];
+    for (const url of expectedUrls) {
+      const entry = info.get(url);
+      if (!entry || !entry.cached) {
+        missing.push(url);
+        continue;
+      }
+      const expectedSize = expectations[url];
+      // sizeBytes is 0 when the plugin stored no metadata; only compare when both
+      // sides know a size, so a metadata-less entry is not reported as corrupt.
+      if (expectedSize && entry.sizeBytes && entry.sizeBytes !== expectedSize) {
+        missing.push(url);
+      }
+    }
+    const value = { complete: missing.length === 0, missing };
+    if (!urls) this._badgeVerification.set(key, { at: Date.now(), value });
+    return value;
+  },
+
+  /** The absolute URLs a release's manifest.json describes, plus their sizes. */
+  _manifestExpectations(manifest, baseUrl) {
+    const root = String(baseUrl || '').replace(/\/+$/, '');
+    const expectations = {};
+    const urls = [];
+    for (const file of (manifest && manifest.files) || []) {
+      if (!file || typeof file.path !== 'string') continue;
+      const url = `${root}/${file.path.replace(/^\/+/, '')}`;
+      urls.push(url);
+      if (typeof file.size === 'number') expectations[url] = file.size;
+    }
+    return { urls, expectations };
+  },
+
+  /**
+   * The release's own file list, when it publishes one.
+   *
+   * `manifest.json` is written by the server's release script at publish time and
+   * lists every file of the release with its size. Two uses: it is a fallback pin
+   * list when the OPDS detail cannot be read, and it is what makes the tick
+   * verifiable (a size that does not match means the file on disk is not the
+   * published one).
+   */
+  _manifestCache: new Map(),
+  _MANIFEST_TTL_MS: 300000,
+  // A failed fetch is usually "offline right now". Remembering that for minutes
+  // would keep a form looking current long after connectivity came back.
+  _MANIFEST_MISS_TTL_MS: 15000,
+
+  async _fetchReleaseManifest(baseUrl) {
+    if (!this._manifestCache) this._manifestCache = new Map();
+    const cached = this._manifestCache.get(baseUrl);
+    if (cached) {
+      const ttl = cached.value ? this._MANIFEST_TTL_MS : this._MANIFEST_MISS_TTL_MS;
+      if ((Date.now() - cached.at) < ttl) return cached.value;
+    }
+    let manifest = null;
+    const manifestUrl = `${String(baseUrl || '').replace(/\/+$/, '')}/manifest.json`;
+    try {
+      const resp = await httpClient.get(manifestUrl, { 'Authorization': localStorage.getItem('token') });
+      if (resp.ok) {
+        const parsed = JSON.parse(await resp.text());
+        if (parsed && Array.isArray(parsed.files) && parsed.files.length > 0) manifest = parsed;
+      }
+    } catch (e) {
+      // Older release without a manifest, or offline. Not an error.
+    }
+    this._manifestCache.set(baseUrl, { at: Date.now(), value: manifest });
+    return manifest;
   },
 
   _getGroupFormKeys(groupId) {
@@ -1387,7 +1657,7 @@ const views = {
     menuBar.id = 'menu-bar';
     menuBar.className = 'menu-bar';
 
-    // Left side: (back button) + logo + (DEMO MODE badge) + (title)
+    // Left side: (back button) + logo + (title)
     const leftSide = document.createElement('div');
     leftSide.className = 'menu-left';
 
@@ -1421,15 +1691,6 @@ const views = {
     }
 
     menuBar.appendChild(leftSide);
-
-    // Demo mode is a property of the SERVER the user is pointed at, so the pill
-    // is driven by the saved server URL and survives every re-render (login
-    // step 2, groups, forms). Step 1 overrides it from its own field, because
-    // there the field — not the last saved server — is the selection.
-    if (api.isDemoServer(api.getBaseUrl())) {
-      menuBar.classList.add('demo-mode');
-      menuBar.appendChild(this._createDemoBadge());
-    }
 
     // Right side: (sync) + hamburger toggle + dropdown menu
     const actions = document.createElement('div');
@@ -1480,32 +1741,42 @@ const views = {
           <span class="dropdown-info-url">${api.getBaseUrl() ? t('menu.serverPrefix') + api.getBaseUrl() : t('menu.noServerSelected')}</span>
         </div>
         <button class="dropdown-item dropdown-item-clear">${t('menu.clearLoginHistory')}</button>
+        <button class="dropdown-item dropdown-item-help">${t('menu.help')}</button>
         <button class="dropdown-item dropdown-item-about">${t('menu.about')}</button>
       `;
       dropdown.querySelector('.dropdown-item-clear').addEventListener('click', () => {
         dropdown.classList.remove('open');
         this.clearLoginHistory();
       });
+      dropdown.querySelector('.dropdown-item-help').addEventListener('click', () => {
+        dropdown.classList.remove('open');
+        this._openHelp();
+      });
       dropdown.querySelector('.dropdown-item-about').addEventListener('click', () => {
         dropdown.classList.remove('open');
         this.showAbout();
       });
     } else {
-      // Logged-in screen: RESPECT link, Clear Login History, About, Logout.
+      // Logged-in screen: launchable app link, Clear Login History, About, Logout.
       // Syncing is the header's job (see `showSync`), so nothing about it is here.
       dropdown.innerHTML = `
         <div class="dropdown-info">
           <span class="dropdown-info-label">${api.getUsername() || 'Unknown'}</span>
           <span class="dropdown-info-url">${api.getBaseUrl() || 'No server'}</span>
         </div>
-        <button class="dropdown-item dropdown-item-respect">Copy RESPECT Link</button>
+        <button class="dropdown-item dropdown-item-launch-link">Copy Launchable App Link</button>
         <button class="dropdown-item dropdown-item-clear">Clear Login History</button>
+        <button class="dropdown-item dropdown-item-help">${t('menu.help')}</button>
         <button class="dropdown-item dropdown-item-about">${t('menu.about')}</button>
         <button class="dropdown-item dropdown-item-logout">Logout</button>
       `;
       dropdown.querySelector('.dropdown-item-about').addEventListener('click', () => {
         dropdown.classList.remove('open');
         this.showAbout();
+      });
+      dropdown.querySelector('.dropdown-item-help').addEventListener('click', () => {
+        dropdown.classList.remove('open');
+        this._openHelp();
       });
       dropdown.querySelector('.dropdown-item-logout').addEventListener('click', () => {
         dropdown.classList.remove('open');
@@ -1515,13 +1786,13 @@ const views = {
         dropdown.classList.remove('open');
         this.clearLoginHistory();
       });
-      dropdown.querySelector('.dropdown-item-respect').addEventListener('click', () => {
-        const link = api.getRespectUrl();
+      dropdown.querySelector('.dropdown-item-launch-link').addEventListener('click', () => {
+        const link = api.getOpdsUrl();
         if (!link) {
-          alert('No RESPECT URL available. Please log in again.');
+          alert('No launchable app link available. Please log in again.');
           return;
         }
-        const btn = dropdown.querySelector('.dropdown-item-respect');
+        const btn = dropdown.querySelector('.dropdown-item-launch-link');
         const origText = btn.textContent;
         // Deliberately do NOT close the menu first: the feedback lives on this
         // button, and closing left it inside a display:none container where the
@@ -1634,40 +1905,6 @@ const views = {
       } catch (e) { /* fall back to the packaged version below */ }
     }
     return '1.0';
-  },
-
-  /**
-   * The DEMO MODE pill shown in the header. Filled accent badge, centred in the
-   * bar: the label — not the colour — carries the meaning, so it still reads for
-   * colour-blind users and in screenshots. The tooltip names the host, which is
-   * always the demo server (the pill only ever describes that one).
-   */
-  _createDemoBadge() {
-    const badge = document.createElement('span');
-    badge.className = 'demo-badge';
-    badge.textContent = t('common.demoMode');
-    badge.title = `${t('common.demoServer')}: ${api.getDemoServer()}`;
-    return badge;
-  },
-
-  /**
-   * Add or remove the header's pill (and its companion `demo-mode` class) in
-   * place, without re-rendering the bar.
-   *
-   * Step 1 needs this: there the pill describes what is in the server field, so
-   * emptying the field has to take it away even though the previously connected
-   * server is still the demo one.
-   */
-  updateDemoModeBadge(isDemo) {
-    const bar = document.getElementById('menu-bar');
-    if (!bar) return;
-    const existing = bar.querySelector('.demo-badge');
-    bar.classList.toggle('demo-mode', !!isDemo);
-    if (!isDemo) {
-      if (existing) existing.remove();
-      return;
-    }
-    if (!existing) bar.appendChild(this._createDemoBadge());
   },
 
   goHome() {
@@ -1825,27 +2062,13 @@ const views = {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'suggest-item';
-      if (api.isDemoServer(server)) {
-        // The demo hostname reads like jargon on its own, so give it a name.
-        // The URL stays visible on a second line: it is the only place the
-        // actual host is shown at the moment of choosing, and http vs https
-        // has to stay legible.
-        item.classList.add('has-sub');
-        item.innerHTML =
-          `<span class="suggest-item-label">${this._escapeHtml(t('common.demoServer'))}</span>` +
-          `<span class="suggest-item-sub">${this._escapeHtml(server)}</span>`;
-      } else {
-        item.textContent = server;
-      }
+      item.textContent = server;
       item.title = server;
       item.addEventListener('click', () => {
         // Validate like a typed URL: a remembered server may be stale or may
         // point at an older Tangerine. Keep the choice in the field so the
         // user can correct it if the check fails.
         input.value = server;
-        // A programmatic assignment fires no `input` event, so sync the pill
-        // here rather than relying on the field's listener.
-        this.updateDemoModeBadge(api.isDemoServer(server));
         list.classList.remove('open');
         this._connectToServer(server);
       });
@@ -1864,12 +2087,7 @@ const views = {
 
   /**
    * Populate the recent-usernames suggestion dropdown shown below the username
-   * text field, and fill the demo password when the demo user is chosen.
-   *
-   * The list itself only ever contains `appuser` while the selected server is
-   * the demo server (see api.getRecentUsernames), and api.getDemoPassword
-   * re-checks both the username and the current base URL, so the demo password
-   * can never be filled in for another server.
+   * text field.
    */
   _renderRecentUsernames() {
     const input = document.getElementById('username');
@@ -1877,12 +2095,6 @@ const views = {
     if (!input || !list) return;
     const passwordInput = document.getElementById('password');
 
-    // Deliberately never reacts to what is typed: `appuser` is a prefix of
-    // names like `appuser1`, so filling on keystrokes would flash the demo
-    // password into the field for a user who never asked for it, and clearing
-    // on later edits would silently empty a field the user was not touching.
-    // The password is filled only when `appuser` is chosen from this list, and
-    // is never removed afterwards — the user picked it, so the user controls it.
     const usernames = api.getRecentUsernames(api.getBaseUrl());
     list.innerHTML = '';
     usernames.forEach((username) => {
@@ -1893,11 +2105,7 @@ const views = {
       item.addEventListener('click', () => {
         input.value = username;
         list.classList.remove('open');
-        if (passwordInput) {
-          const demoPassword = api.getDemoPassword(username);
-          if (demoPassword) passwordInput.value = demoPassword;
-          passwordInput.focus();
-        }
+        if (passwordInput) passwordInput.focus();
       });
       list.appendChild(item);
     });
@@ -1912,10 +2120,10 @@ const views = {
 
   /**
    * Validate the entered server URL against the server before moving on to
-   * the credentials screen. `/respect-app-manifest` exists on every Tangerine
-   * version that supports this app, so a 404 means the URL is wrong or the
-   * server is an older Tangerine — either way, say so here rather than
-   * failing later at login.
+   * the credentials screen. The app manifest (`/opds/app-manifest`) exists on
+   * every Tangerine version that supports this app, so a 404 means the URL is
+   * wrong or the server is an older Tangerine — either way, say so here rather
+   * than failing later at login.
    */
   async _connectToServer(rawUrl) {
     const errorEl = document.getElementById('step1-error');
@@ -1928,10 +2136,16 @@ const views = {
       return;
     }
 
-    const originalLabel = button ? button.textContent : '';
+    const attempt = ++this._serverCheckId;
+    this._serverChecking = true;
+    const originalLabel = button ? (button.dataset.idleLabel || button.textContent) : '';
     if (button) {
-      button.disabled = true;
-      button.textContent = t('login.checking');
+      button.dataset.idleLabel = originalLabel;
+      button.innerHTML =
+        `<span class="btn-spinner" aria-hidden="true"></span>` +
+        `<span>${this._escapeHtml(t('login.cancel'))}</span>`;
+      button.classList.add('is-checking');
+      button.setAttribute('aria-busy', 'true');
     }
 
     let result;
@@ -1942,16 +2156,21 @@ const views = {
       result = { ok: false, reason: 'unreachable' };
     }
 
+    // Cancelled or superseded by a newer attempt/render.
+    if (attempt !== this._serverCheckId) return;
+
+    this._serverChecking = false;
+    if (button) {
+      button.textContent = originalLabel || t('login.connect');
+      button.classList.remove('is-checking');
+      button.removeAttribute('aria-busy');
+    }
     if (result.ok) {
       api.setBaseUrl(url);
       this.renderLoginStep2();
       return;
     }
 
-    if (button) {
-      button.disabled = false;
-      button.textContent = originalLabel || t('login.connect');
-    }
     if (errorEl) {
       errorEl.textContent = result.reason === 'unreachable'
         ? t('errors.serverUnreachable')
@@ -1961,26 +2180,38 @@ const views = {
     }
   },
 
+  _cancelServerCheck() {
+    this._serverCheckId++;
+    this._serverChecking = false;
+    const button = document.getElementById('connect-btn');
+    if (button) {
+      button.textContent = button.dataset.idleLabel || t('login.connect');
+      button.classList.remove('is-checking');
+      button.removeAttribute('aria-busy');
+    }
+  },
+
   renderLoginStep1(pushHistory = true) {
+    this._serverCheckId++;
+    this._serverChecking = false;
     this.renderHeader({ loginMode: true });
     const container = document.getElementById('page-container');
-    // First launch (nothing remembered) would show an empty field, leaving the
-    // always-available demo server reachable only through the suggestion list.
-    // Prefill its URL instead: it is a real, validated target, and the user can
-    // still overwrite it with their own server.
-    const initialServer = api.getBaseUrl() || api.getDemoServer();
+    // Only a remembered server is prefilled; the suggestion list offers servers
+    // from recent login history.
+    const initialServer = api.getBaseUrl();
     container.innerHTML = `
       <div class="screen" id="login-step1">
         <div class="card">
           <img src="img/logo-login.png" alt="Tangerine" class="login-logo">
           <h1>Enter your server URL</h1>
           <div class="input-suggest input-clearable">
-            <input type="text" id="server-url" aria-label="Server URL" placeholder="https://your-server.com" value="${this._escapeHtml(initialServer)}" autocomplete="off">
+            <input type="text" id="server-url" aria-label="Server URL" placeholder="https://your-server.com" value="${this._escapeHtml(initialServer)}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="url">
             <button type="button" class="input-clear" id="clear-server-url" data-clear-for="server-url" aria-label="Clear server URL" title="Clear">${this._icon('close', 'clear-icon')}</button>
             <div class="suggest-list" id="server-suggest-list"></div>
           </div>
-          <button id="connect-btn">Connect</button>
+          <button id="connect-btn">${t('login.connect')}</button>
           <div id="step1-error" class="error"></div>
+          <button type="button" id="login-help-btn" class="login-help-link">${t('login.needHelp')}</button>
         </div>
       </div>
     `;
@@ -1988,18 +2219,16 @@ const views = {
       history.pushState({ page: 'step1' }, '');
     }
     document.getElementById('connect-btn').addEventListener('click', () => {
-      this._connectToServer(document.getElementById('server-url').value);
+      if (this._serverChecking) {
+        this._cancelServerCheck();
+      } else {
+        this._connectToServer(document.getElementById('server-url').value);
+      }
+    });
+    document.getElementById('login-help-btn').addEventListener('click', () => {
+      this._openHelp();
     });
     this._renderRecentServers();
-    // On this screen the field IS the selection, so the pill follows it: typing
-    // the demo URL shows DEMO MODE, clearing the field takes it away — even when
-    // the saved server is still the demo one. Focus is not enough of a trigger;
-    // the pill must also disappear when the clear (X) button empties the field,
-    // which dispatches `input`.
-    const serverInput = document.getElementById('server-url');
-    const syncDemoBadge = () => this.updateDemoModeBadge(api.isDemoServer(serverInput.value));
-    serverInput.addEventListener('input', syncDemoBadge);
-    syncDemoBadge();
     this._wireClearButtons(container);
   },
 
@@ -2018,7 +2247,7 @@ const views = {
           </div>
           <form id="login-form">
           <div class="input-suggest input-clearable">
-            <input type="text" id="username" aria-label="Username" placeholder="Username" autocomplete="off" value="${this._escapeHtml(prefillUsername)}">
+            <input type="text" id="username" aria-label="Username" placeholder="Username" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${this._escapeHtml(prefillUsername)}">
             <button type="button" class="input-clear" id="clear-username" data-clear-for="username" aria-label="Clear username" title="Clear">${this._icon('close', 'clear-icon')}</button>
             <div class="suggest-list" id="username-suggest-list"></div>
           </div>
@@ -2055,7 +2284,6 @@ const views = {
       }
     });
     this._renderRecentUsernames();
-    this._prefillDemoCredentials();
     this._wireClearButtons(container);
   },
 
@@ -2063,10 +2291,10 @@ const views = {
    * Wire the "X" buttons that sit inside the login fields.
    *
    * Visibility needs no state: the CSS hides the button while the field shows
-   * its placeholder, so prefills (demo server/user, session-expiry username)
+   * its placeholder, so a remembered server/user (or session-expiry username)
    * and typing both behave without bookkeeping here. All that is needed is the
    * click: empty the field, keep the caret in it so typing can continue, and
-   * fire `input` so listeners (the DEMO MODE badge) see the new value.
+   * fire `input` so listeners see the new value.
    */
   _wireClearButtons(root) {
     if (!root) return;
@@ -2079,23 +2307,6 @@ const views = {
         input.focus();
       });
     });
-  },
-
-  /**
-   * Fill the demo username and password on the credentials screen when the
-   * chosen server is the demo server and the user has not entered anything
-   * yet. Never overwrites input: a remembered username (session-expiry bounce)
-   * or anything the user typed is left alone.
-   */
-  _prefillDemoCredentials() {
-    const usernameInput = document.getElementById('username');
-    const passwordInput = document.getElementById('password');
-    if (!usernameInput || !passwordInput) return;
-    if (usernameInput.value || passwordInput.value) return;
-    const demo = api.getDemoCredentials();
-    if (!demo) return;
-    usernameInput.value = demo.username;
-    passwordInput.value = demo.password;
   },
 
   /**
@@ -2460,60 +2671,132 @@ const views = {
   },
 
   /**
+   * The user a partially-filled form belongs to, as a hash: sha256(username@server:group).
+   *
+   * Only the standalone app needs this - a launcher launch identifies the user by the
+   * xAPI actor it carries - and it must be the same string every time the same user
+   * reopens the same form, so it is derived from the login this shell already holds
+   * rather than from anything in the form.
+   *
+   * Returns '' when there is no logged-in user or no WebCrypto. The form then opens
+   * without the param, which only means "no partial state" - never "someone else's".
+   */
+  async _formStateScope(url) {
+    try {
+      const username = localStorage.getItem('username') || '';
+      const subtle = window.crypto && window.crypto.subtle;
+      if (!username || !subtle) return '';
+      const groupMatch = String(url || '').match(/\/online-survey-apps\/([^\/]+)\//);
+      const groupId = groupMatch ? groupMatch[1] : (this._currentGroupId || '');
+      const identity = `${username}@${(api.getBaseUrl() || '').replace(/\/+$/, '')}:${groupId}`;
+      const digest = await subtle.digest('SHA-256', new TextEncoder().encode(identity));
+      return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+    } catch (e) {
+      console.warn('[VIEWS] Could not derive the form state scope:', e && e.message);
+      return '';
+    }
+  },
+
+  /**
+   * Append the state scope to a form URL.
+   *
+   * It goes in the FRAGMENT, never the query: the app's cached copy of a form - the
+   * pinned file `TangyCache.isCached` reports and the OkHttp entry the offline open
+   * reads - is keyed by the request URL, and a fragment is never sent in a request.
+   * Putting the scope in the query made the form that was downloaded and the form that
+   * was opened two different cache entries: the Downloaded tick vanished from a form
+   * that was still cached, and a freshly downloaded form failed to open offline with
+   * net::ERR_INTERNET_DISCONNECTED.
+   *
+   * Only used for standalone opens. A RESPECT launch already supplies the xAPI actor
+   * (and activity_id) in the query, and RESPECT's cache keys on the full URL including
+   * the fragment: there the downloaded form is cached under the OPDS link's fragment
+   * (`#/form/<id>`), so appending a scope fragment turned opening a downloaded form
+   * into a cache miss offline.
+   *
+   * String surgery rather than URL/searchParams: a RESPECT deep link carries a
+   * double-encoded `endpoint` and a base64 `auth`, and re-serialising the query would
+   * decode and re-encode both.
+   */
+  _withStateScope(url, scope) {
+    if (!scope) return url;
+    const raw = String(url);
+    const hashAt = raw.indexOf('#');
+    const beforeHash = hashAt === -1 ? raw : raw.slice(0, hashAt);
+    const hash = hashAt === -1 ? '' : raw.slice(hashAt);
+    const separator = hash.includes('?') ? '&' : '?';
+    return `${beforeHash}${hash}${separator}tangyStateScope=${encodeURIComponent(scope)}`;
+  },
+
+  /**
    * Open a form / lesson in a full-screen WebView.
    *
-   * @param {string} url  The form URL (normal browsing) or a RESPECT deep-link
-   *                      lesson URL (launched by the RESPECT launcher).
+   * @param {string} url  The form URL (normal browsing) or a launcher deep-link
+   *                      lesson URL (launched by the launcher).
    * @param {Object} [options]
-   * @param {boolean} [options.launchedFromRespect] True when the lesson was opened via a
-   *   RESPECT deep link. Closing such a lesson returns the user to the RESPECT launcher;
+   * @param {boolean} [options.launchedFromLauncher] True when the lesson was opened via a
+   *   launcher deep link. Closing such a lesson returns the user to the launcher;
    *   other forms keep current behaviour (close returns to the Tangerine list it came from).
    * @param {string}  [options.ipcPackage] The launcher's package name (`xapiIpcPackage`).
    */
-  openFormInWebView(url, options = {}) {
+  async openFormInWebView(url, options = {}) {
     if (!url) {
       alert('No URL available for this form.');
       return;
     }
     const isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-    const launchedFromRespect = !!options.launchedFromRespect;
+    const launchedFromLauncher = !!options.launchedFromLauncher;
     const ipcPackage = options.ipcPackage || null;
+    // Carried in the URL because the player runs in its own WebView and cannot see this
+    // window's session (see _formStateScope). A launcher launch supplies the actor itself
+    // and must keep the downloaded URL's fragment intact (see _withStateScope).
+    const openUrl = launchedFromLauncher
+      ? url
+      : this._withStateScope(url, await this._formStateScope(url));
 
-    console.log('[VIEWS] Opening form:', url, { launchedFromRespect, ipcPackage });
+    console.log('[VIEWS] Opening form:', openUrl, { launchedFromLauncher, ipcPackage });
 
     try {
       // Prefer TangyCache.openCachedWebView (OkHttp + CacheInterceptor)
       if (isNative && window.Capacitor.Plugins && window.Capacitor.Plugins.TangyCache
           && window.Capacitor.Plugins.TangyCache.openCachedWebView) {
-        console.log('[VIEWS] Using cached WebView:', url);
+        console.log('[VIEWS] Using cached WebView:', openUrl);
         window.Capacitor.Plugins.TangyCache.openCachedWebView({
-          url: url,
+          url: openUrl,
           showToolbar: true,
           closeButtonText: 'Close',
-          launchedFromRespect: launchedFromRespect,
-          ipcPackage: ipcPackage,
-          // The overlay has its own native toolbar, so the header's badge has to
-          // be handed to it explicitly — demo mode belongs to the server, not to
-          // the screen we came from.
-          demoMode: api.isDemoServer(api.getBaseUrl()),
-          demoModeLabel: t('common.demoMode')
+          launchedFromLauncher: launchedFromLauncher,
+          ipcPackage: ipcPackage
         }).catch(err => {
           console.error('[VIEWS] cached WebView failed:', err);
-          this._openInAppBrowserFallback(url, isNative, { launchedFromRespect, ipcPackage });
+          this._openInAppBrowserFallback(openUrl, isNative, { launchedFromLauncher, ipcPackage });
         });
       } else if (isNative && window.Capacitor.Plugins && window.Capacitor.Plugins.InAppBrowser) {
-        this._openInAppBrowserFallback(url, isNative, { launchedFromRespect, ipcPackage });
+        this._openInAppBrowserFallback(openUrl, isNative, { launchedFromLauncher, ipcPackage });
       } else if (isNative) {
         console.error('[VIEWS] No cached WebView or InAppBrowser');
         alert('No browser plugin available.');
       } else {
-        const win = window.open(url, '_blank');
-        if (!win) alert('Popup blocked. Please allow popups for:\n\n' + url);
+        const win = window.open(openUrl, '_blank');
+        if (!win) alert('Popup blocked. Please allow popups for:\n\n' + openUrl);
       }
     } catch (e) {
       console.error('[VIEWS] Error opening form:', e);
-      alert('Could not open form:\n\n' + url);
+      alert('Could not open form:\n\n' + openUrl);
     }
+  },
+
+  _openHelp() {
+    const isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+    const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.InAppBrowser;
+    if (isNative && plugin && typeof plugin.openInExternalBrowser === 'function') {
+      plugin.openInExternalBrowser({ url: HELP_URL }).catch((err) => {
+        console.warn('[VIEWS] Could not open help page in external browser:', err);
+        window.open(HELP_URL, '_blank');
+      });
+      return;
+    }
+    window.open(HELP_URL, '_blank');
   },
 
   _openInAppBrowserFallback(url, isNative, options = {}) {
@@ -2521,7 +2804,7 @@ const views = {
       alert('Cannot open form: no browser available.');
       return;
     }
-    const launchedFromRespect = !!options.launchedFromRespect;
+    const launchedFromLauncher = !!options.launchedFromLauncher;
     const ipcPackage = options.ipcPackage || null;
     console.log('[VIEWS] Opening form in InAppBrowser (fallback):', url);
     window.Capacitor.Plugins.InAppBrowser.openInWebView({
@@ -2544,8 +2827,8 @@ const views = {
         }
       },
       // Best-effort: carried through so a native consumer could use it to hand
-      // a RESPECT-launched lesson back to the launcher on close.
-      launchedFromRespect: launchedFromRespect,
+      // a launcher-launched lesson back to the launcher on close.
+      launchedFromLauncher: launchedFromLauncher,
       ipcPackage: ipcPackage
     }).catch(err => {
       console.error('[VIEWS] InAppBrowser failed:', err);
@@ -2572,6 +2855,7 @@ const views = {
         await this._evictUrls(this._getPinnedUrls(cacheKey));
         this._unmarkCached(cacheKey);
         this._removePinnedUrls(cacheKey);
+        this._removePinnedExpectations(cacheKey);
         // An uncached form must not keep a stale mark, or its group would stay
         // orange even though there is nothing left to update.
         this._setFormStaleMark(formUrl, false);
@@ -2647,7 +2931,8 @@ const views = {
 
     try {
       const baseUrl = formUrl.replace(/#.*$/, '');
-      const urlsToCache = await this._discoverAllFormResourceUrls(formUrl, baseUrl);
+      const discovery = await this._discoverAllFormResourceUrls(formUrl, baseUrl);
+      const urlsToCache = discovery.urls;
       console.log('[VIEWS] Pinning form resources via TangyCache:', urlsToCache.length, 'URLs');
       const result = await cacheService.downloadAndRetain(
         urlsToCache.map(url => ({ url, remark: 'form-cache' })),
@@ -2662,18 +2947,41 @@ const views = {
         restoreBadge();
         return false;
       }
-      // Only mark the form cached when content actually landed on disk.
-      // A false tick on failure (e.g. offline) would ALSO make the next
-      // connected tap UNCACHE instead of cache (this button is a toggle).
-      const baseCached = (await this._urlIsCached(baseUrl)) || result.urls.includes(baseUrl);
-      if (result.cached > 0 && baseCached) {
+
+      // The tick means "every published file is on this device", not "the calls
+      // returned 2xx": a release whose index.html references a bundle the pin did
+      // not store used to look cached and then fail to open offline. Checked
+      // against what the pin set out to download - verifying the successful
+      // subset alone would call a half-finished pin complete.
+      const previousUrls = this._getPinnedUrls(cacheKey);
+      const expectations = discovery.manifest
+        ? this._manifestExpectations(discovery.manifest, baseUrl).expectations
+        : {};
+      const completeness = await this._verifyPinnedCompleteness(cacheKey, urlsToCache);
+
+      if (result.cached > 0 && completeness.complete) {
         this._markCached(cacheKey);
         this._savePinnedUrls(cacheKey, result.urls);
+        this._savePinnedExpectations(cacheKey, expectations);
+        // A republish renames the hashed bundles; the ones this release no longer
+        // names would otherwise sit in the cache for the life of the install.
+        const superseded = previousUrls.filter(url => !result.urls.includes(url));
+        if (superseded.length > 0) this._evictUrls(superseded);
         // Remember what we now hold, then paint green (this also clears the
         // orange "update available" state and its tooltip).
         await this._recordFormVersionAfterUpdate(formUrl);
         finish((btn) => this._setDownloadBtnCached(btn));
         return true;
+      }
+      if (result.cached > 0) {
+        // Something the release publishes is not on disk (or is the wrong size):
+        // record what did land so the next attempt, or an uncache, knows about it,
+        // but never show a tick for it.
+        this._unmarkCached(cacheKey);
+        this._savePinnedUrls(cacheKey, result.urls);
+        this._savePinnedExpectations(cacheKey, expectations);
+        console.warn('[VIEWS] Form pin incomplete;', completeness.missing.length,
+          'file(s) missing, e.g.', completeness.missing.slice(0, 3));
       }
       console.warn('[VIEWS] Pin did not cache anything (offline?); leaving badge as-is.');
       restoreBadge();
@@ -2754,8 +3062,10 @@ const views = {
         childKeys.forEach(k => {
           this._unmarkCached(k);
           this._removePinnedUrls(k);
+          this._removePinnedExpectations(k);
         });
         this._removePinnedUrls(cacheKey);
+        this._removePinnedExpectations(cacheKey);
         this._removeGroupFormKeys(groupId);
         // The group still holds these forms per the feed, so the inventory is
         // kept: the badge simply shows the download icon again.
@@ -2792,6 +3102,9 @@ const views = {
 
       const allUrls = [];
       const childFormKeys = [];
+      // Per form: the URLs and manifest sizes it contributed, so each child row's
+      // tick can be verified on its own instead of trusting the group job.
+      const childPins = new Map();
       for (const form of forms) {
         if (signal.cancelled) {
           console.log('[VIEWS] Group pin cancelled during discovery.');
@@ -2814,12 +3127,19 @@ const views = {
         // publication detail, which lists the full resource set (~141 URLs for a
         // typical form), and always includes baseUrl itself.
         try {
-          const resourceUrls = await this._discoverAllFormResourceUrls(formUrl, baseUrl);
-          allUrls.push(...resourceUrls);
-          console.log(`[VIEWS] Discovered ${resourceUrls.length} resources for form ${formId}`);
+          const discovery = await this._discoverAllFormResourceUrls(formUrl, baseUrl);
+          allUrls.push(...discovery.urls);
+          childPins.set('form:' + formUrl, {
+            urls: discovery.urls,
+            expectations: discovery.manifest
+              ? this._manifestExpectations(discovery.manifest, baseUrl).expectations
+              : {}
+          });
+          console.log(`[VIEWS] Discovered ${discovery.urls.length} resources for form ${formId}`);
         } catch (e) {
           console.warn(`[VIEWS] Resource discovery failed for form ${formId}; pinning the shell only:`, e);
           allUrls.push(baseUrl);
+          childPins.set('form:' + formUrl, { urls: [baseUrl], expectations: {} });
         }
 
         // Only recorded here; the key is MARKED cached further down, once the
@@ -2845,7 +3165,29 @@ const views = {
         return;
       }
 
-      childFormKeys.forEach(k => this._markCached(k));
+      // A group copy is only as good as each form's own copy: verify per form and
+      // record its pin, so a child row's tick means the same thing it does for a
+      // form pinned on its own.
+      const failedForms = [];
+      for (const [childKey, pin] of childPins) {
+        const { complete, missing } = await this._verifyPinnedCompleteness(childKey, pin.urls);
+        if (complete) {
+          this._markCached(childKey);
+          this._savePinnedUrls(childKey, pin.urls);
+          this._savePinnedExpectations(childKey, pin.expectations);
+        } else {
+          this._unmarkCached(childKey);
+          this._savePinnedUrls(childKey, pin.urls.filter(url => !missing.includes(url)));
+          this._savePinnedExpectations(childKey, pin.expectations);
+          failedForms.push(childKey);
+        }
+      }
+      if (failedForms.length > 0) {
+        console.warn('[VIEWS] Group pin incomplete for', failedForms.length, 'form(s):', failedForms);
+        this._refreshFormRowsForGroup(groupId);
+        finish((btn) => this._setDownloadBtnUncached(btn));
+        return;
+      }
       this._markCached(cacheKey);
       this._savePinnedUrls(cacheKey, result.urls);
       this._saveGroupFormKeys(groupId, childFormKeys);
@@ -2884,29 +3226,37 @@ const views = {
    */
   async _discoverAllFormResourceUrls(formUrl, baseUrl) {
     const urls = [baseUrl];
+    // Fetched alongside the list: it is what turns "the download said yes" into a
+    // checkable claim (see _verifyPinnedCompleteness).
+    const manifest = await this._fetchReleaseManifest(baseUrl);
     const releaseMatch = formUrl.match(/\/releases\/prod\/online-survey-apps\/([^/]+)\/([^/]+)\//);
     if (releaseMatch) {
       const groupId = releaseMatch[1];
       const formId = releaseMatch[2];
-      const token = (api._getRespectToken ? api._getRespectToken() : '') || '';
+      const token = (api._getOpdsToken ? api._getOpdsToken() : '') || '';
       const detailUrl = `${api.getBaseUrl()}/opds/groups/${groupId}/${formId}` +
-        (token ? `?respectToken=${token}` : '');
+        (token ? `?opdsToken=${token}` : '');
       try {
         const resp = await httpClient.get(detailUrl, { 'Authorization': localStorage.getItem('token') });
         if (resp.ok) {
           const resourceUrls = this._extractReadiumResources(await resp.text(), baseUrl);
           if (resourceUrls.length > 0) {
             console.log('[VIEWS] OPDS detail provided', resourceUrls.length, 'resources');
-            return [...new Set(urls.concat(resourceUrls))];
+            return { urls: [...new Set(urls.concat(resourceUrls))], manifest };
           }
         } else {
           console.warn('[VIEWS] OPDS detail fetch status', resp.status);
         }
       } catch (e) {
-        console.warn('[VIEWS] OPDS detail fetch failed, falling back to HTML crawl:', e.message);
+        console.warn('[VIEWS] OPDS detail fetch failed, falling back to the release manifest:', e.message);
       }
     }
-    // Fallback: crawl the HTML shell for directly referenced assets.
+    // The release's own file list, when it has one: the files the server publishes.
+    if (manifest) {
+      console.log('[VIEWS] Pinning from the release manifest:', manifest.files.length, 'files');
+      return { urls: [...new Set(urls.concat(this._manifestExpectations(manifest, baseUrl).urls))], manifest };
+    }
+    // Last resort: crawl the HTML shell for directly referenced assets.
     try {
       const response = await httpClient.get(baseUrl, { 'Authorization': localStorage.getItem('token') });
       if (response.ok) {
@@ -2921,7 +3271,7 @@ const views = {
     } catch (e) {
       console.warn('[VIEWS] Could not fetch form page for resource discovery:', e);
     }
-    return [...new Set(urls)];
+    return { urls: [...new Set(urls)], manifest: null };
   },
 
   /**

@@ -9,9 +9,8 @@ appId: org.tangerinecentral.tangerine
     visible: "Enter your server URL"
     timeout: 30000
 
-# With nothing remembered the field is prefilled with the demo server URL, so
-# empty it first: the right edge of the field is its clear (X) button, and the
-# eraseText covers the case where the tap only placed the caret.
+# With nothing remembered the field starts empty; the tap focuses it and opens
+# the suggestion list, and eraseText is belt-and-braces for any residual text.
 - tapOn:
     id: "server-url"
     point: "95%,50%"

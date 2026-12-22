@@ -178,7 +178,7 @@ export class TangyCacheWeb implements TangyCachePlugin {
     url: string;
     showToolbar?: boolean;
     closeButtonText?: string;
-    launchedFromRespect?: boolean;
+    launchedFromLauncher?: boolean;
     ipcPackage?: string;
   }): Promise<void> {
     // Web: open in new tab

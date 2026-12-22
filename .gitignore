@@ -22,6 +22,9 @@ ios/App/App/public/
 # Logs
 *.log
 
+# Firebase CLI cache
+.firebase/
+
 # Environment
 .env
 .env.local

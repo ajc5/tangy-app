@@ -65,7 +65,7 @@ R4_FORM_ID="${R4_FORM_ID:-form-1b5187d5-5cdc-4c74-80a9-151fe042f886}"
 
 DEVICE="${ADB_DEVICE:-emulator-5554}"
 TANGY_PKG="${TANGY_PKG:-org.tangerinecentral.tangerine}"
-RESPECT_PKG="${RESPECT_PKG:-world.respect.app}"
+RESPECT_PKG="${RESPECT_PKG:-org.openeel.app}"
 # Display name of the school-admin account as RESPECT's Accounts screen shows it.
 # R1 needs it: `canRemove` is driven by the selected person's role, so a non-admin
 # gets a tile menu with no "Remove" (see 019_r1_respect_ensure_admin.yaml).
@@ -357,7 +357,7 @@ if [ "$CASE" = "r1" ] || [ "$CASE" = "all" ]; then
   #
   # Retried: 021 opens with `tapOn: "Menu"`, and that tap is DISCARDED if it
   # lands while the freshly (re)launched WebView is still rendering - the flow
-  # then fails its "Copy RESPECT Link" assertion BEFORE the tap that actually
+  # then fails its "Copy Launchable App Link" assertion BEFORE the tap that actually
   # writes the clipboard. A single lost tap used to take the whole of R1 down
   # (nothing got added, and it surfaced as "manifest rejected"). Re-tapping the
   # burger is safe: the copy is idempotent and nothing downstream has run yet.
@@ -442,7 +442,7 @@ if [ "$CASE" = "r1" ] || [ "$CASE" = "all" ]; then
     # the step that proves the clipboard really carries the link.
     adb_ shell input keyevent 279 >/dev/null 2>&1
 
-    # 026 asserts the field holds respect-app-manifest/v2?respectToken=…, that
+    # 026 asserts the field holds opds/app-manifest?opdsToken=…, that
     # RESPECT parses the manifest (app title + its groups), that
     # "Add to school apps" is present (020 guaranteed an empty catalog, so that
     # is now a real assertion) and that the app comes back as a tile on Home.
@@ -460,8 +460,8 @@ if [ "$CASE" = "r1" ] || [ "$CASE" = "all" ]; then
     # mistaken for a product defect.
     if ! $COPIED; then
       bad "copy-link phase failed - the add was skipped (pasting would have used a stale clipboard)"
-    elif [ "$(log_count 'Force finishing activity world.respect.app')" -ge 1 ] \
-    || [ "$(log_count 'ANR in world.respect.app')" -ge 1 ]; then
+    elif [ "$(log_count "Force finishing activity $RESPECT_PKG")" -ge 1 ] \
+    || [ "$(log_count "ANR in $RESPECT_PKG")" -ge 1 ]; then
       bad "RESPECT was killed by the system during the add (ANR / force-finish in the log); the app under test is not implicated - rerun"
     else
       bad "add-app confirm failed (clipboard handoff or manifest rejected)"
@@ -617,7 +617,7 @@ if [ "$CASE" = "r3" ] || [ "$CASE" = "all" ]; then
   # Park RESPECT on the learning-unit detail WHILE ONLINE, then disconnect, then
   # only tap Open. Navigating offline is not viable: a RESPECT cold start blocks
   # on network during startup and the system kills it ("ANR in
-  # world.respect.app ... failed to complete startup"). This also matches the case
+  # <launcher package> ... failed to complete startup"). This also matches the case
   # wording - the user has the app open, then disconnects.
   # Retried like phase 5: a cold start can come back on the previous screen
   # instead of Home (the "Apps" tab then never appears) or still be loading its

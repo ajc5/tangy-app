@@ -26,7 +26,7 @@
 #
 # Requires: 020_r1_respect_open_apps.yaml has parked RESPECT on Home and the
 # driver has tapped the tile overflow, so the menu is open.
-appId: world.respect.app
+appId: org.openeel.app
 ---
 # Fails loudly if the tap was dropped rather than silently skipping the removal:
 # RESPECT discards taps that land during a screen transition, and this is the

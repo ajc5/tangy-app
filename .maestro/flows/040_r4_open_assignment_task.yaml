@@ -18,7 +18,7 @@
 # the same form from Apps -> Tangerine would submit fine but never count.
 #
 # Requires: ASSIGNMENT_NAME (an assignment whose single task is a Tangerine form)
-appId: world.respect.app
+appId: org.openeel.app
 ---
 - stopApp
 - launchApp
